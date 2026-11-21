@@ -12,7 +12,13 @@ from qgis.core import (
     QgsSnappingConfig,
     QgsTolerance,
 )
-from qgis.gui import QgsDockWidget, QgsHighlight, QgsMapLayerComboBox, QgsVertexMarker
+from qgis.gui import (
+    QgsCollapsibleGroupBox,
+    QgsDockWidget,
+    QgsHighlight,
+    QgsMapLayerComboBox,
+    QgsVertexMarker,
+)
 from qgis.PyQt.QtCore import Qt, QSize, QTimer
 from qgis.PyQt.QtGui import QColor
 from qgis.PyQt.QtWidgets import (
@@ -44,7 +50,8 @@ from ..constants import MESSAGE_TAG, PLUGIN_NAME
 from ..core import design as design_core
 from ..core import field_utils, pit_model, profile_export
 from ..core.chainage import build_chainage, path_length, point_at_distance
-from ..core.ground_sampler import sample_ground_along_path
+from ..core.ground_sampler import find_ground_gaps, sample_ground_along_path
+from ..core.invert_interp import resolve_continuous_inverts
 from ..core.network_graph import build_pipe_graph
 from ..core.pit_model import match_pits_to_path
 from ..core.profile_model import ProfileData
@@ -161,7 +168,7 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
         left_form.addRow("Height field:", self._height_combo)
         self._number_combo = QComboBox()
         left_form.addRow("Number_of field:", self._number_combo)
-        left_layout.addLayout(left_form)
+        left_layout.addWidget(self._field_config_box(left_form, self._on_pipe_layers_changed))
         left_layout.addStretch(1)
 
         # ---- Right column: pit layers + shared field mapping ----
@@ -189,7 +196,7 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
         right_form.addRow("Number_of field:", self._pit_number_combo)
         self._pit_conn_combo = QComboBox()
         right_form.addRow("Conn_1D_2D field:", self._pit_conn_combo)
-        right_layout.addLayout(right_form)
+        right_layout.addWidget(self._field_config_box(right_form, self._on_pit_layers_changed))
         right_layout.addStretch(1)
 
         # Make every field widget fill its column instead of collapsing to its
@@ -406,6 +413,22 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
         return tab
 
     # --------------------------------------------------------------- state
+    @staticmethod
+    def _field_config_box(form, on_reset):
+        """Collapsed, unticked group holding a field-mapping form.
+
+        Unticked, the fields stay greyed out and keep their auto-detected
+        (TUFLOW-name) choice, so a TUFLOW layer needs no setup. Ticking makes
+        them editable; unticking again restores the auto-detected choice.
+        """
+        box = QgsCollapsibleGroupBox("Field configurations")
+        box.setCheckable(True)
+        box.setChecked(False)
+        box.setCollapsed(True)
+        box.setLayout(form)
+        box.toggled.connect(lambda checked: on_reset() if not checked else None)
+        return box
+
     @staticmethod
     def _icon_button(icon_name, tooltip, slot, fallback_text=""):
         """Flat QGIS-themed tool button, falling back to text if the icon is
@@ -642,25 +665,61 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
     def _build_profile(self, path):
         offset = max(self._ch_max - path_length(path.pipes), 0.0)
         us_stations, ds_stations = build_chainage(path.pipes, start_station=offset)
+        pipes, unresolved = resolve_continuous_inverts(path.pipes, us_stations, ds_stations)
+        if unresolved:
+            self._iface.messageBar().pushMessage(
+                MESSAGE_TAG,
+                f"Continuous (-99999) inverts could not be interpolated for "
+                f"{', '.join(unresolved[:5])}{' ...' if len(unresolved) > 5 else ''} in "
+                f"{path.label}: no real invert at one or both ends of the run on this path, "
+                "so those pipes are not drawn.",
+                level=Qgis.MessageLevel.Warning,
+                duration=10,
+            )
         dem_layer = self._dem_combo.currentLayer()
         ground_xy = []
+        step = 1.0
         if dem_layer:
             # Sample at the DEM cell size (like TUFLOW's DrapeData) - finer than a
             # cell just stair-steps and looks jagged.
-            cell = max(dem_layer.rasterUnitsPerPixelX(), dem_layer.rasterUnitsPerPixelY())
-            ground_xy = sample_ground_along_path(dem_layer, path.pipes, us_stations, step=cell)
+            step = max(dem_layer.rasterUnitsPerPixelX(), dem_layer.rasterUnitsPerPixelY())
+            ground_xy = sample_ground_along_path(dem_layer, path.pipes, us_stations, step=step)
         pits = []
         if self._pit_records:
             pits, _pit_issues = match_pits_to_path(
-                path.pipes, us_stations, ds_stations, self._pit_records, ground_xy
+                pipes, us_stations, ds_stations, self._pit_records, ground_xy
             )
+        self._warn_if_ground_incomplete(
+            dem_layer, path, ground_xy, us_stations[0], ds_stations[-1], step
+        )
         return ProfileData(
             path_label=path.label,
-            pipes=path.pipes,
+            pipes=pipes,
             us_stations=us_stations,
             ds_stations=ds_stations,
             ground_xy=ground_xy,
             pits=pits,
+        )
+
+    def _warn_if_ground_incomplete(self, dem_layer, path, ground_xy, start, end, step):
+        """Tell the user when the DEM doesn't cover the whole path."""
+        if dem_layer is None or not path.pipes:
+            return
+        if not ground_xy:
+            gaps = [(start, end)]
+        else:
+            gaps = find_ground_gaps(ground_xy, start, end, max(step * 5.0, 10.0))
+        if not gaps:
+            return
+        missing = sum(b - a for a, b in gaps)
+        spans = ", ".join(f"{a:.0f}-{b:.0f} m" for a, b in gaps[:3])
+        self._iface.messageBar().pushMessage(
+            MESSAGE_TAG,
+            f"DEM '{dem_layer.name()}' has no ground data for {missing:.0f} m of "
+            f"{path.label} (chainage {spans}). Check the DEM covers the whole path "
+            "and is in the same CRS as the pipes.",
+            level=Qgis.MessageLevel.Warning,
+            duration=10,
         )
 
     # ---------------------------------------------------------- design mode

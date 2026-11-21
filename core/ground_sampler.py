@@ -18,6 +18,23 @@ def sample_ground_along_path(dem_layer, pipes, us_stations, step=1.0):
     return points
 
 
+def find_ground_gaps(ground_xy, start, end, max_gap):
+    """Return ``[(from, to), ...]`` stretches of ``start..end`` with no ground.
+
+    A stretch counts as a gap when no ground sample falls within ``max_gap``
+    metres of chainage - the DEM is missing, nodata or outside its extent there.
+    """
+    gaps = []
+    previous = start
+    for station, _elevation in ground_xy:
+        if station - previous > max_gap:
+            gaps.append((previous, station))
+        previous = max(previous, station)
+    if end - previous > max_gap:
+        gaps.append((previous, end))
+    return gaps
+
+
 def _sample_vertices(provider, vertices, start_station, step, points):
     station = start_station
     prev = None

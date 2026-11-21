@@ -98,7 +98,7 @@ def build_pit_records(layer_specs):
     return records, issues
 
 
-DS_INVERT_FOLLOW_PIPE = -99999  # sentinel meaning "use the connected pipe's invert"
+DS_INVERT_FOLLOW_PIPE = -99999  # sentinel meaning "use the connected pipe's invert"
 
 
 @dataclass

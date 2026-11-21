@@ -71,10 +71,12 @@ def build_profile_figure(profile, label_pipes=False, show_crosshair=False, show_
 
     # ---- Pipes band: one filled conduit polygon per pipe -------------------
     for index, pipe in enumerate(profile.pipes):
+        if pipe.us_invert is None or pipe.ds_invert is None:
+            continue  # no resolvable invert (e.g. an unresolved -99999) - not drawn
         us = profile.us_stations[index]
         ds = profile.ds_stations[index]
-        us_inv = pipe.us_invert if pipe.us_invert is not None else 0.0
-        ds_inv = pipe.ds_invert if pipe.ds_invert is not None else 0.0
+        us_inv = pipe.us_invert
+        ds_inv = pipe.ds_invert
         rise = _pipe_rise(pipe)
 
         poly_x = [us, ds, ds, us, us]
@@ -152,10 +154,12 @@ def build_profile_figure(profile, label_pipes=False, show_crosshair=False, show_
     # ---- Invert line (blue, stepped where junctions drop) ------------------
     inv_x, inv_y = [], []
     for index, pipe in enumerate(profile.pipes):
+        if pipe.us_invert is None or pipe.ds_invert is None:
+            continue
         us = profile.us_stations[index]
         ds = profile.ds_stations[index]
-        us_inv = pipe.us_invert if pipe.us_invert is not None else 0.0
-        ds_inv = pipe.ds_invert if pipe.ds_invert is not None else 0.0
+        us_inv = pipe.us_invert
+        ds_inv = pipe.ds_invert
         inv_x += [us, ds]
         inv_y += [us_inv, ds_inv]
     if inv_x:
