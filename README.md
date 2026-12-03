@@ -21,7 +21,8 @@ Two halves, one dock:
 - Traces upstream from the selected downstream pipe, branching into one **Path**
   per tributary.
 - Multiple pipe layers and multiple pit layers at once, with connectivity
-  snapped **across** layers.
+  snapped **across** layers. Each input shows how many layers are added
+  (e.g. "3 layers") beside its Field configurations row.
 - Ground line sampled from a DEM at the raster cell size, along the real
   digitised alignment (not just endpoints).
 - Paths are right-aligned on a shared outlet chainage, so the outlet stays put
@@ -29,10 +30,26 @@ Two halves, one dock:
 
 **Interaction**
 
-- Hover a pipe for its full attribute popup (ID, type, size, inverts).
-- Hover the ground line to track that position on the map with a marker.
-- Click a pipe in the chart to highlight and zoom to it, like Identify.
-- Optional crosshair with a live X/Y readout that tracks every mouse pixel.
+- Hover a pipe or pit for its full attribute popup, and see it highlighted on the
+  map. Hover the ground line to track that position on the map with a marker.
+- Click a pipe or pit in the chart to **pin** it: it stays highlighted on the map
+  (and zoomed to) and outlined in the chart, with its tooltip kept open, while
+  you hover and move around. Only one is pinned at a time (click another to move
+  the pin). Right-click the chart and choose **Clear highlight** to release it;
+  Deselect, running a new plot or switching path also clear it.
+- Optional crosshair with a live chainage/elevation readout that follows the
+  cursor freely.
+- **Refresh** (top-right toolbar, left of Zoom full) redraws the plot from the
+  layers' current values after you edit them (an invert in the attribute table,
+  a pipe size, a pit level, a vertex), keeping the selected path and your zoom.
+  It does not re-trace, so it works even though the plugin changes the map
+  selection to highlight the path.
+- Left-drag to pan, mouse wheel to zoom (Shift = elevation only, Ctrl = chainage
+  only), double-click or `Home` to zoom to everything (or use the **Zoom full**
+  button in the top-right toolbar). Your zoom is kept when
+  you toggle labels or edit a design.
+- Right-click the chart to save it as PNG, JPEG or SVG, or copy it to the
+  clipboard.
 - Toggles for network labels, legend and highlight scope.
 
 **Design**
@@ -68,16 +85,8 @@ Two halves, one dock:
 ## Requirements
 
 - QGIS 3.40+ (Qt5 or Qt6).
-- Python package **plotly** — install into the QGIS Python environment:
-
-  ```
-  python -m pip install plotly
-  ```
-
-- A web view: **QtWebKit** (`QWebView`) or **QtWebEngine**. The plugin prefers
-  QtWebKit, which is the stable path inside QGIS LTR.
-- Plotly's JavaScript is downloaded once on first use and cached under your temp
-  folder, so an internet connection is needed for that first plot only.
+- Nothing else to install. The chart is drawn natively with Qt, so there is no
+  web view, no extra Python package and no internet access needed.
 
 ## Installation
 
@@ -106,7 +115,10 @@ Two halves, one dock:
    - *Plot selected pipes only* — select an unbroken chain of pipes.
 3. Select the pipe(s) on the map with QGIS's normal selection tool.
 4. Click the green **Run Plot** button (top right of the panel).
-5. Pick a **Path** from the list to plot it.
+5. Pick a **Path** from the list to plot it, or step through them with the ▲ / ▼
+   buttons beside the **Paths** label.
+6. To trace another pipe, click **Deselect** (next to Export, left of Run) to clear
+   the selection on every layer, then select the next downstream pipe and Run again.
 
 #### Expected pipe fields
 
@@ -119,16 +131,41 @@ Two halves, one dock:
 | `Height` | Box height, in metres |
 | `Number_of` | Barrel count — shown in the tooltip only |
 
+#### Interpolated inverts (`-99999`)
+
+Following the TUFLOW convention, a `US_Invert` or `DS_Invert` of `-99999` means
+"interpolate this level". On each traced path, a run of `-99999` values is filled
+by chainage between the nearest real inverts either side of it, so the grade
+continues through the run and the pipes plot, hover and export with the
+interpolated levels. The layer is not modified.
+
+| Pipe | US_Invert | DS_Invert | Plotted US → DS |
+| --- | ---: | ---: | --- |
+| Pipe 1 | 94.66 | -99999 | 94.66 → interpolated |
+| Pipe 2 | -99999 | -99999 | interpolated → interpolated |
+| Pipe 3 | -99999 | 94.08 | interpolated → 94.08 |
+
+If a run has no real invert at one end on the traced path (e.g. the path starts
+or ends on a `-99999`), it can't be interpolated: those pipes are not drawn and a
+warning is shown.
+
 #### Expected pit fields
 
 | Field | Purpose |
 | --- | --- |
 | `ID` | Label |
-| `Type` | Only `Q` features are used; `node` and others are ignored |
-| `US_Invert` | Top of pit — absolute level if `Conn_1D_2D` is `SX`, otherwise an offset from ground |
+| `Type` | `NULL`, blank or `node` (any capitalisation) = **junction pit**; any other value (`Q`, `C`, `R`, ...) = **open pit** |
+| `US_Invert` | Top of an open pit — absolute level if `Conn_1D_2D` is `SX`, otherwise an offset from ground. Ignored for junction pits (always at ground) |
 | `DS_Invert` | Bottom of pit; `-99999` means "follow the downstream pipe's US invert" |
 | `Conn_1D_2D` | `SX` switches `US_Invert` from a ground offset to an absolute level |
 | `Inlet_Type`, `Number_of` | Tooltip only |
+
+How pits are drawn:
+
+- **Open pits** (can surcharge) are a solid near-black vertical line.
+- **Junction pits** (sealed, part of the pipe system) are a solid vertical line in the pipe band's colour, one step darker so they stay visible, always running up to ground level. With no DEM selected, the top falls back to the highest obvert of the pipes meeting there.
+- **Open pit tops** come from `US_Invert`: ground plus that offset, or an absolute level when `Conn_1D_2D` is `SX`. So an open pit only reaches the ground when its offset is 0.
+- Pits are only drawn where they sit on a pipe node of the plotted path.
 
 ### Designing a new pipe run
 

@@ -11,6 +11,7 @@ from qgis.core import (
     QgsProject,
     QgsSnappingConfig,
     QgsTolerance,
+    QgsVectorLayer,
 )
 from qgis.gui import (
     QgsCollapsibleGroupBox,
@@ -19,7 +20,7 @@ from qgis.gui import (
     QgsMapLayerComboBox,
     QgsVertexMarker,
 )
-from qgis.PyQt.QtCore import Qt, QSize, QTimer
+from qgis.PyQt.QtCore import QEvent, QObject, Qt, QSize, QTimer
 from qgis.PyQt.QtGui import QColor
 from qgis.PyQt.QtWidgets import (
     QAbstractItemView,
@@ -28,6 +29,7 @@ from qgis.PyQt.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -59,6 +61,40 @@ from ..core.trace import Path, collect_upstream_network, enumerate_upstream_path
 from .layer_list import LayerListWidget
 from .plot_view import ProfilePlotView
 
+# Map scale used when clicking a pit in the plot (a point has no extent to fit).
+PIT_ZOOM_SCALE = 250
+
+class _CountBadge(QLabel):
+    """"N layers" text pinned to the top-right of a collapsible box's title row.
+
+    It is a sibling of the box, not a child: a collapsed ``QgsCollapsibleGroupBox``
+    hides all of its children, and the count should stay visible then.
+    """
+
+    def __init__(self, box):
+        super().__init__(box.parentWidget())
+        self._box = box
+        self.setStyleSheet("color: gray;")
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        box.installEventFilter(self)
+        self.set_count(0)
+
+    def set_count(self, count):
+        self.setText("No layers" if count == 0 else f"{count} layer{'s' if count != 1 else ''}")
+        self._place()
+
+    def eventFilter(self, obj, event):
+        if event.type() in (QEvent.Type.Resize, QEvent.Type.Move, QEvent.Type.Show):
+            self._place()
+        return False
+
+    def _place(self):
+        self.adjustSize()
+        geometry = self._box.geometry()
+        self.move(max(0, geometry.right() - self.width() - 10), geometry.top() + 2)
+        self.show()
+        self.raise_()
+
 
 class StormwaterDrainageDockWidget(QgsDockWidget):
     def __init__(self, iface, parent=None):
@@ -75,6 +111,7 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
         self._highlight = None
         self._highlight_key = None
         self._current_profile = None
+        self._pinned = False  # a clicked plot feature keeps its map highlight
         self._chainage_marker = None
 
         # Design mode: pipes are digitised straight into a design layer.
@@ -127,11 +164,33 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
         corner_layout.setContentsMargins(6, 4, 10, 4)
         corner_layout.addStretch(1)
         corner_layout.addWidget(self._icon_button(
+            "mActionRefresh.svg",
+            "Refresh the plot from the current layer values (keeps the selected path and zoom)",
+            self._on_refresh,
+            fallback_text="Refresh",
+        ))
+        corner_layout.addWidget(self._icon_button(
+            "mActionZoomFullExtent.svg",
+            "Zoom full (fit the whole profile)",
+            lambda: self._plot_view.zoom_full(),
+            fallback_text="Zoom full",
+        ))
+        divider = QFrame()
+        divider.setFrameShape(QFrame.Shape.VLine)
+        divider.setFrameShadow(QFrame.Shadow.Sunken)
+        corner_layout.addWidget(divider)
+        corner_layout.addWidget(self._icon_button(
             "mActionSharingExport.svg",
             "Export the plotted profile to CSV (ground/invert/obvert series "
             "plus a per-pipe band table)",
             self._on_export_profile,
             fallback_text="Export CSV",
+        ))
+        corner_layout.addWidget(self._icon_button(
+            "mActionDeselectAll.svg",
+            "Deselect features from all layers, ready to select another pipe to trace",
+            self._on_deselect_all,
+            fallback_text="Deselect all",
         ))
         # Run Plot is added last so it always stays hard right.
         corner_layout.addWidget(self._run_button)
@@ -168,7 +227,9 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
         left_form.addRow("Height field:", self._height_combo)
         self._number_combo = QComboBox()
         left_form.addRow("Number_of field:", self._number_combo)
-        left_layout.addWidget(self._field_config_box(left_form, self._on_pipe_layers_changed))
+        left_config = self._field_config_box(left_form, self._on_pipe_layers_changed)
+        left_layout.addWidget(left_config)
+        self._pipe_count = _CountBadge(left_config)
         left_layout.addStretch(1)
 
         # ---- Right column: pit layers + shared field mapping ----
@@ -185,7 +246,7 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
         self._pit_id_combo = QComboBox()
         right_form.addRow("ID field:", self._pit_id_combo)
         self._pit_type_combo = QComboBox()
-        right_form.addRow("Type field (Q/node):", self._pit_type_combo)
+        right_form.addRow("Type field (NULL/node = junction):", self._pit_type_combo)
         self._pit_us_combo = QComboBox()
         right_form.addRow("US_Invert field:", self._pit_us_combo)
         self._pit_ds_combo = QComboBox()
@@ -196,7 +257,9 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
         right_form.addRow("Number_of field:", self._pit_number_combo)
         self._pit_conn_combo = QComboBox()
         right_form.addRow("Conn_1D_2D field:", self._pit_conn_combo)
-        right_layout.addWidget(self._field_config_box(right_form, self._on_pit_layers_changed))
+        right_config = self._field_config_box(right_form, self._on_pit_layers_changed)
+        right_layout.addWidget(right_config)
+        self._pit_count = _CountBadge(right_config)
         right_layout.addStretch(1)
 
         # Make every field widget fill its column instead of collapsing to its
@@ -269,6 +332,9 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
         self._plot_view.pipeClicked.connect(self._on_plot_pipe_clicked)
         self._plot_view.pipeHovered.connect(self._on_plot_pipe_hovered)
         self._plot_view.pipeUnhovered.connect(self._on_plot_pipe_unhovered)
+        self._plot_view.pitClicked.connect(self._on_plot_pit_clicked)
+        self._plot_view.pitHovered.connect(self._on_plot_pit_hovered)
+        self._plot_view.pinCleared.connect(self._on_plot_pin_cleared)
         self._plot_view.groundHovered.connect(self._on_plot_ground_hovered)
         splitter.addWidget(self._plot_view)
 
@@ -290,10 +356,23 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
         self._legend_check.setChecked(True)
         self._legend_check.toggled.connect(self._on_legend_toggled)
         side_layout.addWidget(self._legend_check)
-        side_layout.addWidget(QLabel("Paths"))
+        paths_row = QHBoxLayout()
+        paths_row.addWidget(QLabel("Paths"))
+        paths_row.addStretch(1)
+        self._prev_path_button = self._icon_button(
+            "mActionArrowUp.svg", "Previous path", lambda: self._step_path(-1), fallback_text="▲"
+        )
+        self._next_path_button = self._icon_button(
+            "mActionArrowDown.svg", "Next path", lambda: self._step_path(1), fallback_text="▼"
+        )
+        paths_row.addWidget(self._prev_path_button)
+        paths_row.addWidget(self._next_path_button)
+        side_layout.addLayout(paths_row)
         self._path_list = QListWidget()
         self._path_list.currentRowChanged.connect(self._on_path_selected)
+        self._path_list.currentRowChanged.connect(self._update_path_buttons)
         side_layout.addWidget(self._path_list)
+        self._update_path_buttons()
         splitter.addWidget(side_panel)
 
         splitter.setStretchFactor(0, 4)
@@ -490,6 +569,7 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
 
     def _on_pipe_layers_changed(self):
         layers = self._pipe_layers.layers()
+        self._pipe_count.set_count(len(layers))
         field_utils.populate_common_field_combo(self._id_combo, layers, field_utils.ID_FIELD_CANDIDATES)
         field_utils.populate_common_field_combo(self._us_combo, layers, field_utils.US_INVERT_CANDIDATES)
         field_utils.populate_common_field_combo(self._ds_combo, layers, field_utils.DS_INVERT_CANDIDATES)
@@ -501,6 +581,7 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
 
     def _on_pit_layers_changed(self):
         layers = self._pit_layers.layers()
+        self._pit_count.set_count(len(layers))
         field_utils.populate_common_field_combo(self._pit_id_combo, layers, field_utils.PIT_ID_FIELD_CANDIDATES)
         field_utils.populate_common_field_combo(self._pit_type_combo, layers, field_utils.PIT_TYPE_FIELD_CANDIDATES)
         field_utils.populate_common_field_combo(self._pit_us_combo, layers, field_utils.US_INVERT_CANDIDATES)
@@ -509,6 +590,124 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
         field_utils.populate_common_field_combo(self._pit_number_combo, layers, field_utils.NUMBER_FIELD_CANDIDATES)
         field_utils.populate_common_field_combo(self._pit_conn_combo, layers, field_utils.CONN_1D_2D_CANDIDATES)
         self._pit_records = []
+
+    def _on_deselect_all(self):
+        """Deselect features on every layer, like QGIS's own "Deselect
+        Features from All Layers", plus clearing this panel's map highlight
+        and hover marker."""
+        # QgisInterface doesn't expose this action, so look it up on the main
+        # window to get exactly the native behaviour (including mesh layers).
+        action = self._iface.mainWindow().findChild(QObject, "mActionDeselectAll")
+        if action is not None and hasattr(action, "trigger"):
+            action.trigger()
+        else:
+            for layer in QgsProject.instance().mapLayers().values():
+                if isinstance(layer, QgsVectorLayer):
+                    layer.removeSelection()
+        self._plot_view.clear_pin()  # also drops the pinned map highlight
+        if self._highlight is not None:
+            self._highlight.hide()
+            self._highlight = None
+        self._highlight_key = None
+        if self._chainage_marker is not None:
+            self._chainage_marker.hide()
+        self._canvas.refresh()
+
+    def _pipe_layer_specs(self):
+        return [
+            {
+                "layer": layer,
+                "id_field": self._id_combo.currentText() or None,
+                "us_field": self._us_combo.currentText() or None,
+                "ds_field": self._ds_combo.currentText() or None,
+                "type_field": self._type_combo.currentText() or None,
+                "width_field": self._width_combo.currentText() or None,
+                "height_field": self._height_combo.currentText() or None,
+                "number_field": self._number_combo.currentText() or None,
+            }
+            for layer in self._pipe_layers.layers()
+        ]
+
+    def _build_pit_records(self):
+        """Pit records (every type) from every configured pit layer."""
+        pit_layers = self._pit_layers.layers()
+        if not pit_layers:
+            return []
+        pit_specs = [
+            {
+                "layer": layer,
+                "id_field": self._pit_id_combo.currentText() or None,
+                "type_field": self._pit_type_combo.currentText() or None,
+                "us_field": self._pit_us_combo.currentText() or None,
+                "ds_field": self._pit_ds_combo.currentText() or None,
+                "inlet_field": self._pit_inlet_combo.currentText() or None,
+                "number_field": self._pit_number_combo.currentText() or None,
+                "conn_field": self._pit_conn_combo.currentText() or None,
+            }
+            for layer in pit_layers
+        ]
+        records, _issues = pit_model.build_pit_records(pit_specs)
+        return records
+
+    # ------------------------------------------------------------- refresh
+    def _on_refresh(self):
+        """Redraw the open plot from the layers' current values.
+
+        Does not re-trace from the map selection (the dock changes that to
+        highlight the current path). Instead each path's pipes are looked up
+        again, by layer and feature id, in a freshly built network, so edited
+        inverts, sizes, lengths and pits are picked up while the selected path
+        and your zoom stay put.
+        """
+        bar = self._iface.messageBar()
+        if self._design_active:
+            self._reload_design_plot()
+            return
+        if not self._paths:
+            bar.pushMessage(MESSAGE_TAG, "Nothing to refresh yet - run a plot first.",
+                            level=Qgis.MessageLevel.Info, duration=4)
+            return
+        try:
+            graph = build_pipe_graph(self._pipe_layer_specs())
+        except Exception as exc:  # noqa: BLE001 - surface any build error to the user
+            QMessageBox.critical(self, MESSAGE_TAG, f"Failed to rebuild the pipe network: {exc}")
+            return
+
+        def current(pipes):
+            found = []
+            for pipe in pipes:
+                try:
+                    record = graph.records_by_key.get((pipe.layer.id(), pipe.fid))
+                except RuntimeError:  # the layer was deleted
+                    record = None
+                if record is not None:
+                    found.append(record)
+            return found
+
+        paths = [Path(label=p.label, pipes=pipes) for p in self._paths if (pipes := current(p.pipes))]
+        if not paths:
+            bar.pushMessage(MESSAGE_TAG, "The plotted pipes are no longer in the input layers.",
+                            level=Qgis.MessageLevel.Warning, duration=6)
+            return
+
+        row = self._path_list.currentRow()
+        label = self._paths[row].label if 0 <= row < len(self._paths) else None
+        self._graph = graph
+        self._paths = paths
+        self._upstream_pipes = current(self._upstream_pipes)
+        self._pit_records = self._build_pit_records()
+        self._ch_max = max(path_length(p.pipes) for p in paths)
+        row = next((i for i, p in enumerate(paths) if p.label == label), 0)
+        self._path_list.blockSignals(True)
+        self._path_list.clear()
+        for path in paths:
+            self._path_list.addItem(f"{path.label} ({len(path.pipes)} pipes)")
+        self._path_list.setCurrentRow(row)
+        self._path_list.blockSignals(False)
+        self._update_path_buttons()
+        self._on_path_selected(row)  # same path name, so the chart keeps its zoom
+        bar.pushMessage(MESSAGE_TAG, "Plot refreshed from the layers.",
+                        level=Qgis.MessageLevel.Success, duration=3)
 
     def _on_run(self):
         pipe_layers = self._pipe_layers.layers()
@@ -528,19 +727,7 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
             )
             return
 
-        layer_specs = [
-            {
-                "layer": layer,
-                "id_field": self._id_combo.currentText() or None,
-                "us_field": self._us_combo.currentText() or None,
-                "ds_field": self._ds_combo.currentText() or None,
-                "type_field": self._type_combo.currentText() or None,
-                "width_field": self._width_combo.currentText() or None,
-                "height_field": self._height_combo.currentText() or None,
-                "number_field": self._number_combo.currentText() or None,
-            }
-            for layer in pipe_layers
-        ]
+        layer_specs = self._pipe_layer_specs()
         try:
             self._graph = build_pipe_graph(layer_specs)
         except Exception as exc:  # noqa: BLE001 - surface any build error to the user
@@ -582,25 +769,8 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
                     collected[(pipe.layer.id(), pipe.fid)] = pipe
             self._upstream_pipes = list(collected.values())
 
-        # Pit records (Q-type only) from every configured pit layer.
-        pit_layers = self._pit_layers.layers()
-        if pit_layers:
-            pit_specs = [
-                {
-                    "layer": layer,
-                    "id_field": self._pit_id_combo.currentText() or None,
-                    "type_field": self._pit_type_combo.currentText() or None,
-                    "us_field": self._pit_us_combo.currentText() or None,
-                    "ds_field": self._pit_ds_combo.currentText() or None,
-                    "inlet_field": self._pit_inlet_combo.currentText() or None,
-                    "number_field": self._pit_number_combo.currentText() or None,
-                    "conn_field": self._pit_conn_combo.currentText() or None,
-                }
-                for layer in pit_layers
-            ]
-            self._pit_records, _pit_issues = pit_model.build_pit_records(pit_specs)
-        else:
-            self._pit_records = []
+        # Pit records (every type) from every configured pit layer.
+        self._pit_records = self._build_pit_records()
 
         # Right-align every path on a shared outlet chainage, so left -> right
         # always reads upstream -> downstream and the outlet stays put when
@@ -611,6 +781,9 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
         for path in self._paths:
             self._path_list.addItem(f"{path.label} ({len(path.pipes)} pipes)")
         self._path_list.blockSignals(False)
+        self._update_path_buttons()
+        # A new run always starts fitted to the whole plot, not at the old zoom.
+        self._plot_view.reset_view()
         if self._paths:
             self._path_list.setCurrentRow(0)
             self._tabs.setCurrentWidget(self._plot_tab)
@@ -624,6 +797,17 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
             level=Qgis.MessageLevel.Success,
             duration=6,
         )
+
+    def _step_path(self, delta):
+        """Select the previous (-1) or next (+1) path."""
+        row = min(max(self._path_list.currentRow() + delta, 0), self._path_list.count() - 1)
+        if row >= 0 and row != self._path_list.currentRow():
+            self._path_list.setCurrentRow(row)
+
+    def _update_path_buttons(self, *_args):
+        row, count = self._path_list.currentRow(), self._path_list.count()
+        self._prev_path_button.setEnabled(row > 0)
+        self._next_path_button.setEnabled(0 <= row < count - 1)
 
     def _on_path_selected(self, row):
         if row < 0 or row >= len(self._paths):
@@ -991,7 +1175,7 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
             self._tabs.setCurrentWidget(self._plot_tab)
 
     def _on_design_options_changed(self, *_args):
-        # The page redraws the min-cover line itself, so no reload is needed.
+        # The chart redraws the min-cover line itself, so no reload is needed.
         self._plot_view.design_set_options(self._cover_spin.value(), self._design_rise())
 
     def _on_design_recalculate(self, switch_tab=False):
@@ -1144,20 +1328,33 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
     def _on_plot_pipe_clicked(self, index):
         pipe = self._pipe_at(index)
         if pipe is not None:
+            self._pinned = True  # stays highlighted until cleared from the plot
             self._highlight_pipe(pipe, zoom=True)
 
     def _on_plot_pipe_hovered(self, index):
+        if self._pinned:
+            return  # the pinned feature keeps the map highlight
         pipe = self._pipe_at(index)
         if pipe is not None:
             self._highlight_pipe(pipe, zoom=False)
 
     def _on_plot_pipe_unhovered(self):
+        if self._chainage_marker is not None:
+            self._chainage_marker.hide()
+        if not self._pinned:
+            self._hide_highlight()
+
+    def _on_plot_pin_cleared(self):
+        """"Clear highlight" in the plot: drop the pinned map highlight."""
+        self._pinned = False
+        self._hide_highlight()
+        self._canvas.refresh()
+
+    def _hide_highlight(self):
         if self._highlight is not None:
             self._highlight.hide()
             self._highlight = None
         self._highlight_key = None
-        if self._chainage_marker is not None:
-            self._chainage_marker.hide()
 
     def _on_plot_ground_hovered(self, chainage):
         point = self._point_at_chainage(chainage)
@@ -1209,7 +1406,54 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
         if not feature.isValid():
             return
         geometry = feature.geometry()
+        self._show_highlight(layer, geometry, key)
 
+        if zoom:
+            extent = geometry.boundingBox()
+            extent.scale(1.8)
+            self._canvas.setExtent(extent)
+        self._canvas.refresh()
+
+    def _on_plot_pit_clicked(self, index):
+        pit = self._pit_at(index)
+        if pit is not None:
+            self._pinned = True
+            self._highlight_pit(pit, zoom=True)
+
+    def _on_plot_pit_hovered(self, index):
+        if self._pinned:
+            return
+        pit = self._pit_at(index)
+        if pit is not None:
+            self._highlight_pit(pit, zoom=False)
+
+    def _pit_at(self, index):
+        profile = self._current_profile
+        if profile is None or not 0 <= index < len(profile.pits):
+            return None
+        return profile.pits[index]
+
+    def _highlight_pit(self, pit, zoom=False):
+        layer = pit.layer
+        if layer is None or pit.fid is None:
+            return
+        key = (layer.id(), pit.fid)
+        if key == self._highlight_key and not zoom:
+            return
+        feature = layer.getFeature(pit.fid)
+        if not feature.isValid():
+            return
+        self._show_highlight(layer, feature.geometry(), key)
+
+        if zoom:
+            # A point has no extent to zoom to, so centre on it at a fixed
+            # scale (never zooming out if the map is already closer).
+            self._canvas.setCenter(self._canvas.mapSettings().layerToMapCoordinates(layer, pit.point))
+            if self._canvas.scale() > PIT_ZOOM_SCALE:
+                self._canvas.zoomScale(PIT_ZOOM_SCALE)
+        self._canvas.refresh()
+
+    def _show_highlight(self, layer, geometry, key):
         if self._highlight is not None:
             self._highlight.hide()
         highlight = QgsHighlight(self._canvas, geometry, layer)
@@ -1220,17 +1464,10 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
         self._highlight = highlight
         self._highlight_key = key
 
-        if zoom:
-            extent = geometry.boundingBox()
-            extent.scale(1.8)
-            self._canvas.setExtent(extent)
-        self._canvas.refresh()
-
     # ------------------------------------------------------------- cleanup
     def closeEvent(self, event):
         if self._highlight is not None:
             self._highlight.hide()
         if self._chainage_marker is not None:
             self._chainage_marker.hide()
-        self._plot_view.cleanup_temp_files()
         super().closeEvent(event)

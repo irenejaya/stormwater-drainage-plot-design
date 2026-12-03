@@ -1,11 +1,21 @@
 # -*- coding: utf-8 -*-
 """Reads pit (point) layers into plain :class:`PitRecord` objects.
 
-Only "Q" type pits (actual pits) are kept - "node" type features are plain
-junctions and are never drawn, per this plugin's convention.
+Every pit feature is kept. A pit whose Type is NULL, blank or "node" is a
+*junction* pit - sealed, part of the pipe system - and is drawn up to ground
+level. Any other Type (Q, C, R, ...) is an *open* pit that can surcharge.
 """
 
 from dataclasses import dataclass
+
+from .plot_builder import pipe_rise
+
+JUNCTION_TYPES = ("", "none", "null", "node")
+
+
+def is_junction_type(pit_type):
+    """True for a NULL / blank / "node" pit Type (any capitalisation)."""
+    return str(pit_type or "").strip().casefold() in JUNCTION_TYPES
 
 
 @dataclass
@@ -41,9 +51,8 @@ def build_pit_records(layer_specs):
 
     ``layer_specs`` mirrors ``network_graph.build_pipe_graph``'s: a list of
     dicts with ``{"layer", "id_field", "type_field", "us_field", "ds_field",
-    "inlet_field", "number_field", "conn_field"}``. Only features whose type
-    field equals "Q" (case-insensitive) are kept; "node" (junction) and any
-    other value are skipped entirely - this plugin never draws junctions.
+    "inlet_field", "number_field", "conn_field"}``. Every pit is kept; whether it
+    is a junction or an open pit is decided later by :func:`is_junction_type`.
     """
     issues = []
     records = []
@@ -66,8 +75,6 @@ def build_pit_records(layer_specs):
                 continue
 
             pit_type = feature.attribute(type_idx) if type_idx >= 0 else None
-            if str(pit_type or "").strip().upper() != "Q":
-                continue  # "node" (junction) or anything else - never drawn
 
             point = geometry.asPoint() if not geometry.isMultipart() else None
             if point is None:
@@ -112,6 +119,27 @@ class PlottedPit:
     pit_type: "str | None"
     inlet_type: "str | None"
     number_of: "float | None"
+    # Source feature, so the plot can highlight and zoom to it on the map.
+    layer: object = None
+    fid: "int | None" = None
+    point: object = None
+    is_junction: bool = False  # NULL / blank / "node" Type: drawn as a junction pit
+
+
+def _junction_top(ground_xy, chainage, upstream_pipe, downstream_pipe):
+    """Top of a junction pit: always ground level. Without a DEM it falls back
+    to the highest obvert of the pipes meeting there."""
+    from .chainage import elevation_at_chainage
+
+    ground_elev = elevation_at_chainage(ground_xy, chainage)
+    if ground_elev is not None:
+        return ground_elev
+    obverts = []
+    if upstream_pipe is not None and upstream_pipe.ds_invert is not None:
+        obverts.append(upstream_pipe.ds_invert + pipe_rise(upstream_pipe))
+    if downstream_pipe is not None and downstream_pipe.us_invert is not None:
+        obverts.append(downstream_pipe.us_invert + pipe_rise(downstream_pipe))
+    return max(obverts) if obverts else None
 
 
 def _pit_top(pit, ground_xy, chainage):
@@ -178,9 +206,15 @@ def match_pits_to_path(pipes, us_stations, ds_stations, pit_records, ground_xy, 
         if bottom is None:
             issues.append(f"Pit {pit.id_label}: no DS_Invert and no connected pipe invert - skipped.")
             continue
-        top = _pit_top(pit, ground_xy, chainage)
+        junction = is_junction_type(pit.pit_type)
+        if junction:
+            top = _junction_top(ground_xy, chainage, upstream_pipe, downstream_pipe)
+        else:
+            top = _pit_top(pit, ground_xy, chainage)
         if top is None:
-            issues.append(f"Pit {pit.id_label}: no US_Invert and no ground sampled - skipped.")
+            reason = ("no ground sampled and no connected pipe" if junction
+                      else "no US_Invert and no ground sampled")
+            issues.append(f"Pit {pit.id_label}: {reason} - skipped.")
             continue
 
         plotted.append(
@@ -192,6 +226,10 @@ def match_pits_to_path(pipes, us_stations, ds_stations, pit_records, ground_xy, 
                 pit_type=pit.pit_type,
                 inlet_type=pit.inlet_type,
                 number_of=pit.number_of,
+                layer=pit.layer,
+                fid=pit.fid,
+                point=pit.point,
+                is_junction=junction,
             )
         )
     return plotted, issues
