@@ -14,7 +14,7 @@ about=Dockable long-section plotting and design tool for stormwater drainage net
     <br><br>
     <b>Export</b> — Send the plotted profile to CSV: paired X/Y series (ground, invert, obvert, pits) ready to chart, plus a per-pipe band table with chainage, levels, grade, cover and depth to invert for long-section drafting.
     <br><br>
-    <b>3D view</b>: Open the plotted network in 3D in your web browser, with pipes at their real size, pits and a see-through DEM ground surface. Click a pipe or pit in 3D to highlight and zoom to it on the QGIS map. The 3D drawing runs in the browser, outside QGIS, and the three.js library is bundled so it works offline.
+    <b>3D view</b>: Open the plotted network in 3D in your web browser, with round pipes, pits and a see-through DEM ground surface. Click a pipe or pit in 3D to highlight and zoom to it on the QGIS map. The 3D drawing runs in the browser, outside QGIS, and the three.js library is bundled so it works offline.
 version=2.1
 author=Irene Jaya
 email=irenejaya1@gmail.com
