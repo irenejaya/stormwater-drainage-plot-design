@@ -232,13 +232,21 @@ insert a scatter chart with straight lines.
    - Left-drag to pan.
    - Right-drag to rotate.
    - Scroll to zoom in or out towards the cursor.
-   - **Reset view** or the `Home` key to go back to the starting view.
+   - The **zoom to full extent** button (bottom right, above the north arrow),
+     the `Home` key, or a double-click on empty space fits the whole network
+     on screen without changing the viewing angle.
+   - **Reset view** goes back to the starting view, looking north from the
+     south.
+   - Panning stops about one network width away from the network, so the
+     view can't drift off into empty space.
 5. Click a pipe or pit. It turns orange, its attributes show in a panel on the
    right, and QGIS highlights and zooms to it on the map. Place the browser and
    QGIS side by side (or on two monitors) to see both at once. Click empty space
    or press `Esc` to clear it.
 6. Use the panel on the left to change the **Vertical exaggeration** (1× to
-   10×), the **Ground opacity**, or to hide the ground or the pits.
+   10×, opens at 8×), the **Ground opacity**, or to hide the ground or the
+   pits. Vertical exaggeration stretches the pipes too, so above 1× a round
+   pipe is drawn taller than it is wide.
 
 What it shows:
 

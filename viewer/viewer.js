@@ -318,6 +318,8 @@ async function main() {
 
   const scene3d = new THREE.Scene();
   const world = new THREE.Group();  // scale.z is the vertical exaggeration
+  world.scale.z = Number($('exag').value);
+  $('exag-value').textContent = `${world.scale.z}×`;
   scene3d.add(world);
   scene3d.add(new THREE.HemisphereLight(0xffffff, 0x8c7b68, 1.8));
   const sun = new THREE.DirectionalLight(0xffffff, 2.2);
@@ -346,16 +348,55 @@ async function main() {
   const controls = new MapControls(camera, renderer.domElement);
   controls.zoomToCursor = true;
   controls.maxDistance = planSize * 10;
+  // Keep the view centre within about one network width of the network, so a
+  // fast pan or a zoom towards the horizon can't lose it. ``fitView`` sets
+  // ``controls.cursor`` to the network's centre.
+  controls.maxTargetRadius = planSize;
 
-  function resetView() {
+  const corner = new THREE.Vector3();
+  const back = new THREE.Vector3();
+  const right = new THREE.Vector3();
+  const up = new THREE.Vector3();
+  const viewDirection = new THREE.Vector3();
+  // Look at the network from ``direction`` (pointing from the network towards
+  // the camera), as close as it can be with every corner of the network still
+  // on screen.
+  function fitView(direction) {
     const k = world.scale.z;
     const centre = bounds.getCenter(new THREE.Vector3());
     centre.z *= k;
-    const distance = (planSize / 2) / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * 1.05;
-    const elevation = THREE.MathUtils.degToRad(50);
+    controls.cursor.copy(centre);
+    back.copy(direction).normalize();
+    camera.position.copy(centre).add(back);
+    camera.lookAt(centre);
+    camera.updateMatrixWorld();
+    right.setFromMatrixColumn(camera.matrixWorld, 0);
+    up.setFromMatrixColumn(camera.matrixWorld, 1);
+    const tanV = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+    const tanH = tanV * camera.aspect;
+    let distance = 0;
+    for (let i = 0; i < 8; i++) {
+      corner.set(i & 1 ? bounds.max.x : bounds.min.x, i & 2 ? bounds.max.y : bounds.min.y,
+        (i & 4 ? bounds.max.z : bounds.min.z) * k).sub(centre);
+      const toward = corner.dot(back);
+      distance = Math.max(distance,
+        toward + Math.abs(corner.dot(right)) / tanH,
+        toward + Math.abs(corner.dot(up)) / tanV);
+    }
     controls.target.copy(centre);
-    camera.position.set(centre.x, centre.y - distance * Math.cos(elevation), centre.z + distance * Math.sin(elevation));
+    camera.position.copy(centre).addScaledVector(back, distance * 1.08);
     controls.update();
+  }
+
+  // The starting view: from the south, 50° above the horizon.
+  function resetView() {
+    const elevation = THREE.MathUtils.degToRad(50);
+    fitView(viewDirection.set(0, -Math.cos(elevation), Math.sin(elevation)));
+  }
+
+  // The whole network on screen, keeping the current viewing angle.
+  function zoomToExtent() {
+    fitView(viewDirection.subVectors(camera.position, controls.target));
   }
 
   // ---- render on demand (no constant redraw, easy on laptop batteries)
@@ -401,6 +442,7 @@ async function main() {
     world.scale.z = k;
     world.updateMatrixWorld(true);
     controls.target.z *= ratio;
+    controls.cursor.z *= ratio;
     camera.position.z *= ratio;
     controls.update();
     $('exag-value').textContent = `${k}×`;
@@ -420,8 +462,13 @@ async function main() {
     requestRender();
   });
   $('reset').addEventListener('click', () => { resetView(); requestRender(); });
+  $('zoom-full').addEventListener('click', () => { zoomToExtent(); requestRender(); });
   window.addEventListener('keydown', (event) => {
-    if (event.key === 'Home') { resetView(); requestRender(); }
+    if (event.key === 'Home') {
+      event.preventDefault();  // or a focused slider jumps to its minimum
+      zoomToExtent();
+      requestRender();
+    }
     if (event.key === 'Escape') { clearSelection(); requestRender(); }
   });
   if (ground) {
@@ -492,19 +539,24 @@ async function main() {
   renderer.domElement.addEventListener('pointerdown', (event) => {
     down = { x: event.clientX, y: event.clientY, button: event.button };
   });
-  renderer.domElement.addEventListener('pointerup', (event) => {
-    if (!down || down.button !== 0 || event.button !== 0) return;
-    const moved = Math.hypot(event.clientX - down.x, event.clientY - down.y);
-    down = null;
-    if (moved > CLICK_SLOP_PX) return;  // that was a pan, not a click
-
+  // The pipe or pit under the mouse, or ``undefined``.
+  function hitAt(event) {
     const rect = renderer.domElement.getBoundingClientRect();
     pointer.set(((event.clientX - rect.left) / rect.width) * 2 - 1,
       -((event.clientY - rect.top) / rect.height) * 2 + 1);
     raycaster.setFromCamera(pointer, camera);
     const targets = pipes.meshes.filter((mesh) => mesh.count > 0);
     for (const mesh of pits.meshes) if (mesh.visible && mesh.count > 0) targets.push(mesh);
-    const hit = raycaster.intersectObjects(targets, false)[0];
+    return raycaster.intersectObjects(targets, false)[0];
+  }
+
+  renderer.domElement.addEventListener('pointerup', (event) => {
+    if (!down || down.button !== 0 || event.button !== 0) return;
+    const moved = Math.hypot(event.clientX - down.x, event.clientY - down.y);
+    down = null;
+    if (moved > CLICK_SLOP_PX) return;  // that was a pan, not a click
+
+    const hit = hitAt(event);
     if (!hit) {
       clearSelection();
     } else if (pits.meshes.includes(hit.object)) {
@@ -514,14 +566,20 @@ async function main() {
     }
     requestRender();
   });
+  // Double-click empty space to zoom to everything, as in the long section.
+  renderer.domElement.addEventListener('dblclick', (event) => {
+    if (hitAt(event)) return;
+    zoomToExtent();
+    requestRender();
+  });
   $('close-info').addEventListener('click', () => { clearSelection(); requestRender(); });
 
   // ---- go
   resetView();
-  for (const id of ['controls', 'help', 'north']) $(id).hidden = false;
+  for (const id of ['controls', 'help', 'north', 'zoom-full']) $(id).hidden = false;
   $('overlay').hidden = true;
   requestRender();
-  window.__viewer = { camera, controls, scene: scene3d, requestRender };  // for debugging
+  window.__viewer = { camera, controls, scene: scene3d, requestRender, bounds };  // for debugging
 }
 
 main();
