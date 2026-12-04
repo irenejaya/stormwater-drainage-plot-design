@@ -87,9 +87,10 @@ Two halves, one dock:
   3D only runs when you ask for it.
 - The 3D drawing happens in the browser, outside QGIS, so it can't slow QGIS
   down or crash it.
-- Pipes are drawn at their real size along their digitised alignment, box
+- Pipes are drawn along their digitised alignment at their real levels, box
   culverts as boxes, with pits and a shaded DEM ground surface you can make
-  see-through.
+  see-through. Sliders set the vertical exaggeration and how wide pipes and
+  pits are drawn (8× by default, so they stay readable when zoomed out).
 - Click a pipe or pit in 3D and QGIS highlights and zooms to it on the map, the
   same as clicking it in the long section.
 
@@ -238,20 +239,33 @@ insert a scatter chart with straight lines.
    QGIS side by side (or on two monitors) to see both at once. Click empty space
    or press `Esc` to clear it.
 6. Use the panel on the left to change the **Vertical exaggeration** (1× to
-   10×), the **Ground opacity**, or to hide the ground or the pits.
+   10×), the **Pipe and pit width** (1× to 20×, opens at 8×), the **Ground
+   opacity**, or to hide the ground or the pits.
+
+The two size sliders stretch different directions. **Vertical exaggeration**
+stretches everything up and down (depths, grades, cover, ground and each
+pipe's height) and changes nothing in plan. **Pipe and pit width** only widens
+the pipes across their run and the pits in plan, so they stay readable when
+you zoom out; levels, depths and cover stay true. Set both to the same number
+and round pipes look round again. With width above vertical exaggeration,
+pipes look like flat straps when seen exactly side-on.
 
 What it shows:
 
 - The network the plot traced: the whole upstream network in *Trace upstream*
   mode, or the selected chain in *Plot selected pipes only* mode. In design mode
   it shows the design alignment.
-- **Pipes** at their real width and height, following the digitised
-  alignment, with the centre line graded from US to DS invert. Box culverts
-  (`R`/`B`) are boxes; everything else is round. A pipe with no size is drawn
-  0.15 m wide in light grey. Multi-barrel pipes are drawn as one barrel; the
-  barrel count is in the info panel.
+- **Pipes** at their real height, and their real width times the **Pipe and
+  pit width** slider, following the digitised alignment, with the centre line
+  graded from US to DS invert. Bends inside a pipe get a rounded joint so the
+  widened pipe has no notch at the corner. Box culverts (`R`/`B`) are boxes;
+  everything else is round. A pipe with no size is taken as 0.15 m and drawn
+  in light grey. Multi-barrel pipes are drawn as one barrel; the barrel count
+  is in the info panel.
 - **Pits** from their bottom to their top level, by the same rules as the long
-  section. TUFLOW pits have no plan size, so every pit is drawn 1.0 m wide.
+  section. TUFLOW pits have no plan size, so every pit is taken as 1.0 m
+  wide and scaled by the **Pipe and pit width** slider (8 m at the default
+  8×).
   Open pits (`Q`, `C`, `R` and any other type) are purple squares, turned to
   line up with their pipe. Junction pits (Type `NULL`, blank or `node`) are
   yellow and round.
