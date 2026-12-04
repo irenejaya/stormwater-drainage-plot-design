@@ -49,9 +49,14 @@ async function loadScene() {
 
 // ------------------------------------------------------------------ pipes
 // Each segment becomes one instance of a unit cylinder (circular pipes) or a
-// unit box (box culverts), stretched along the segment and sized to the
-// pipe's width and height. The box keeps its height axis as close to
-// vertical as the segment allows.
+// unit box (box culverts), stretched along the segment. ``layout(k)`` places
+// them for vertical exaggeration k. The whole cross-section grows by k with
+// the levels, so a round pipe stays round and its invert, obvert and cover
+// line up with the stretched ground and pits. The box keeps its height axis as
+// close to vertical as the segment allows. A rounded joint fills the notch a
+// bend inside a pipe would otherwise leave on the outside of the corner.
+const BEND_JOINT_MIN_DEG = 3;
+
 function buildPipes(data) {
   const pipes = data.pipes;
   const xyz = data.segments.xyz;
@@ -66,7 +71,7 @@ function buildPipes(data) {
 
   const material = new THREE.MeshLambertMaterial({ color: 0xffffff, side: THREE.DoubleSide });
   const cyl = new THREE.InstancedMesh(
-    new THREE.CylinderGeometry(0.5, 0.5, 1, 10, 1, true), material, Math.max(cylCount, 1));
+    new THREE.CylinderGeometry(0.5, 0.5, 1, 16, 1, true), material, Math.max(cylCount, 1));
   const box = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), material, Math.max(boxCount, 1));
   cyl.count = cylCount;
   box.count = boxCount;
@@ -77,37 +82,13 @@ function buildPipes(data) {
   const segInstance = new Int32Array(segCount);
   const firstSeg = new Int32Array(pipes.id.length + 1).fill(-1);
 
-  const a = new THREE.Vector3();
-  const b = new THREE.Vector3();
-  const along = new THREE.Vector3();
-  const up = new THREE.Vector3();
-  const side = new THREE.Vector3();
-  const matrix = new THREE.Matrix4();
   const color = new THREE.Color();
   const used = [0, 0];
-
   for (let s = 0; s < segCount; s++) {
     const p = segPipe[s];
     if (firstSeg[p] < 0) firstSeg[p] = s;
-    a.fromArray(xyz, s * 6);
-    b.fromArray(xyz, s * 6 + 3);
-    along.subVectors(b, a);
-    const length = along.length();
-    along.divideScalar(length);
-    up.set(0, 0, 1).addScaledVector(along, -along.z);
-    if (up.lengthSq() < 1e-8) up.set(1, 0, 0).addScaledVector(along, -along.x);
-    up.normalize();
-    side.crossVectors(along, up);
-
-    const width = pipes.size[p * 2];
-    const height = pipes.size[p * 2 + 1];
-    matrix.makeBasis(
-      side.multiplyScalar(width), along.multiplyScalar(length), up.multiplyScalar(height));
-    matrix.setPosition(a.add(b).multiplyScalar(0.5));
-
     const kind = pipes.box[p] ? 1 : 0;
     const instance = used[kind]++;
-    meshes[kind].setMatrixAt(instance, matrix);
     meshes[kind].setColorAt(instance, color.setHex(pipeColor(pipes, p)));
     instancePipe[kind][instance] = p;
     segMesh[s] = kind;
@@ -119,10 +100,71 @@ function buildPipes(data) {
   }
   firstSeg[pipes.id.length] = segCount;
 
-  for (const mesh of meshes) {
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-    mesh.computeBoundingSphere();
+  // Joints at the bends inside a pipe; nearly straight runs need none.
+  const minBend = THREE.MathUtils.degToRad(BEND_JOINT_MIN_DEG);
+  const jointSeg = [];  // the segment each joint ends
+  for (let s = 0; s + 1 < segCount; s++) {
+    if (segPipe[s] !== segPipe[s + 1]) continue;
+    const t = s + 1;
+    const turn = Math.abs(Math.atan2(xyz[s * 6 + 4] - xyz[s * 6 + 1], xyz[s * 6 + 3] - xyz[s * 6])
+      - Math.atan2(xyz[t * 6 + 4] - xyz[t * 6 + 1], xyz[t * 6 + 3] - xyz[t * 6]));
+    if (Math.min(turn, 2 * Math.PI - turn) > minBend) jointSeg.push(s);
+  }
+  const joints = new THREE.InstancedMesh(
+    new THREE.SphereGeometry(0.5, 12, 6), material, Math.max(jointSeg.length, 1));
+  joints.count = jointSeg.length;
+  meshes.push(joints);
+  const jointPipe = new Int32Array(jointSeg.length);
+  const firstJoint = new Int32Array(pipes.id.length + 1).fill(-1);
+  jointSeg.forEach((s, j) => {
+    const p = segPipe[s];
+    jointPipe[j] = p;
+    if (firstJoint[p] < 0) firstJoint[p] = j;
+    joints.setColorAt(j, color.setHex(pipeColor(pipes, p)));
+  });
+  for (let p = pipes.id.length - 1, next = jointSeg.length; p >= 0; p--) {
+    if (firstJoint[p] < 0) firstJoint[p] = next; else next = firstJoint[p];
+  }
+  firstJoint[pipes.id.length] = jointSeg.length;
+  instancePipe.push(jointPipe);
+  for (const mesh of meshes) if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+
+  const a = new THREE.Vector3();
+  const b = new THREE.Vector3();
+  const along = new THREE.Vector3();
+  const up = new THREE.Vector3();
+  const side = new THREE.Vector3();
+  const matrix = new THREE.Matrix4();
+
+  function layout(k) {
+    for (let s = 0; s < segCount; s++) {
+      const p = segPipe[s];
+      a.set(xyz[s * 6], xyz[s * 6 + 1], xyz[s * 6 + 2] * k);
+      b.set(xyz[s * 6 + 3], xyz[s * 6 + 4], xyz[s * 6 + 5] * k);
+      along.subVectors(b, a);
+      const length = along.length();
+      along.divideScalar(length);
+      up.set(0, 0, 1).addScaledVector(along, -along.z);
+      if (up.lengthSq() < 1e-8) up.set(1, 0, 0).addScaledVector(along, -along.x);
+      up.normalize();
+      side.crossVectors(along, up);
+      matrix.makeBasis(side.multiplyScalar(pipes.size[p * 2] * k), along.multiplyScalar(length),
+        up.multiplyScalar(pipes.size[p * 2 + 1] * k));
+      matrix.setPosition(a.add(b).multiplyScalar(0.5));
+      meshes[segMesh[s]].setMatrixAt(segInstance[s], matrix);
+    }
+    for (let j = 0; j < jointSeg.length; j++) {
+      const s = jointSeg[j];
+      const p = segPipe[s];
+      const width = pipes.size[p * 2] * k;
+      matrix.makeScale(width, width, pipes.size[p * 2 + 1] * k);
+      matrix.setPosition(xyz[s * 6 + 3], xyz[s * 6 + 4], xyz[s * 6 + 5] * k);
+      joints.setMatrixAt(j, matrix);
+    }
+    for (const mesh of meshes) {
+      mesh.instanceMatrix.needsUpdate = true;
+      mesh.computeBoundingSphere();
+    }
   }
 
   function paint(p, hex) {
@@ -131,10 +173,15 @@ function buildPipes(data) {
       meshes[segMesh[s]].setColorAt(segInstance[s], color);
       meshes[segMesh[s]].instanceColor.needsUpdate = true;
     }
+    for (let j = firstJoint[p]; j < firstJoint[p + 1]; j++) {
+      joints.setColorAt(j, color);
+      joints.instanceColor.needsUpdate = true;
+    }
   }
 
   return {
     meshes,
+    layout,
     pipeAt: (mesh, instanceId) => instancePipe[meshes.indexOf(mesh)][instanceId],
     highlight: (p, on) => paint(p, on ? COLORS.selected : pipeColor(pipes, p)),
   };
@@ -147,11 +194,12 @@ function pipeColor(pipes, p) {
 
 // ------------------------------------------------------------------- pits
 // Open pits (Q, C, R, ...) are square, turned to line up with their pipe;
-// junction pits (Type NULL, blank or node) are round.
+// junction pits (Type NULL, blank or node) are round. Each is drawn wide
+// enough for the pipes meeting it. ``layout(k)`` grows the plan size by the
+// vertical exaggeration k too, the same as the pipes.
 function buildPits(data) {
   const pits = data.pits;
   const count = pits.id.length;
-  const size = data.pitDiameter;
   let junctionCount = 0;
   for (let i = 0; i < count; i++) if (pits.junction[i]) junctionCount++;
 
@@ -159,7 +207,7 @@ function buildPits(data) {
   const open = new THREE.InstancedMesh(
     new THREE.BoxGeometry(1, 1, 1), material, Math.max(count - junctionCount, 1));
   const junction = new THREE.InstancedMesh(
-    new THREE.CylinderGeometry(0.5, 0.5, 1, 16, 1, false), material, Math.max(junctionCount, 1));
+    new THREE.CylinderGeometry(0.5, 0.5, 1, 24, 1, false), material, Math.max(junctionCount, 1));
   open.count = count - junctionCount;
   junction.count = junctionCount;
   const meshes = [open, junction];
@@ -168,37 +216,44 @@ function buildPits(data) {
   const pitInstance = new Int32Array(count);
   const instancePit = [new Int32Array(open.count), new Int32Array(junction.count)];
   const used = [0, 0];
-  const matrix = new THREE.Matrix4();
   const color = new THREE.Color();
   for (let i = 0; i < count; i++) {
-    const [x, y, bottom, top] = pits.xyz.slice(i * 4, i * 4 + 4);
-    const height = Math.max(top - bottom, 0.05);
-    const heading = pits.heading ? pits.heading[i] : 0;
-    const c = Math.cos(heading) * size;
-    const s = Math.sin(heading) * size;
-    // The shape's own up axis (y) is turned to point up (z), and its sides to
-    // run along the pipe's plan direction.
-    matrix.set(
-      c, 0, s, x,
-      s, 0, -c, y,
-      0, height, 0, (bottom + top) / 2,
-      0, 0, 0, 1);
     const kind = pits.junction[i] ? 1 : 0;
     const instance = used[kind]++;
-    meshes[kind].setMatrixAt(instance, matrix);
     meshes[kind].setColorAt(instance, color.setHex(pitColor(pits, i)));
     pitMesh[i] = kind;
     pitInstance[i] = instance;
     instancePit[kind][instance] = i;
   }
-  for (const mesh of meshes) {
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-    mesh.computeBoundingSphere();
+  for (const mesh of meshes) if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+
+  const matrix = new THREE.Matrix4();
+  function layout(k) {
+    for (let i = 0; i < count; i++) {
+      const [x, y, bottom, top] = pits.xyz.slice(i * 4, i * 4 + 4);
+      const height = Math.max(top - bottom, 0.05) * k;
+      const size = (pits.size ? pits.size[i] : data.pitDiameter) * k;
+      const heading = pits.heading ? pits.heading[i] : 0;
+      const c = Math.cos(heading) * size;
+      const s = Math.sin(heading) * size;
+      // The shape's own up axis (y) is turned to point up (z), and its sides
+      // to run along the pipe's plan direction.
+      matrix.set(
+        c, 0, s, x,
+        s, 0, -c, y,
+        0, height, 0, (bottom + top) / 2 * k,
+        0, 0, 0, 1);
+      meshes[pitMesh[i]].setMatrixAt(pitInstance[i], matrix);
+    }
+    for (const mesh of meshes) {
+      mesh.instanceMatrix.needsUpdate = true;
+      mesh.computeBoundingSphere();
+    }
   }
 
   return {
     meshes,
+    layout,
     pitAt: (mesh, instanceId) => instancePit[meshes.indexOf(mesh)][instanceId],
     setVisible: (visible) => { for (const mesh of meshes) mesh.visible = visible; },
     highlight: (i, on) => {
@@ -317,7 +372,10 @@ async function main() {
   $('view').appendChild(renderer.domElement);
 
   const scene3d = new THREE.Scene();
-  const world = new THREE.Group();  // scale.z is the vertical exaggeration
+  // The ground is stretched by world.scale.z, the vertical exaggeration.
+  // Pipes and pits sit outside it and lay themselves out for it, so they grow
+  // evenly and stay round instead of being squashed.
+  const world = new THREE.Group();
   world.scale.z = Number($('exag').value);
   $('exag-value').textContent = `${world.scale.z}×`;
   scene3d.add(world);
@@ -327,9 +385,12 @@ async function main() {
   scene3d.add(sun);
 
   const pipes = buildPipes(data);
-  for (const mesh of pipes.meshes) world.add(mesh);
+  for (const mesh of pipes.meshes) scene3d.add(mesh);
   const pits = buildPits(data);
-  for (const mesh of pits.meshes) world.add(mesh);
+  for (const mesh of pits.meshes) scene3d.add(mesh);
+  pipes.layout(world.scale.z);
+  pits.layout(world.scale.z);
+  let layoutPending = false;  // lay out again before the next frame
   const ground = data.ground && heights ? buildGround(data.ground, heights, data.origin[2]) : null;
   if (ground) world.add(ground.mesh);
 
@@ -406,6 +467,11 @@ async function main() {
   const northB = new THREE.Vector3();
   function render() {
     frameQueued = false;
+    if (layoutPending) {
+      layoutPending = false;
+      pipes.layout(world.scale.z);
+      pits.layout(world.scale.z);
+    }
     renderer.render(scene3d, camera);
     // Rotate the north arrow to where map north points on screen.
     northA.copy(controls.target).project(camera);
@@ -441,6 +507,7 @@ async function main() {
     const ratio = k / world.scale.z;
     world.scale.z = k;
     world.updateMatrixWorld(true);
+    layoutPending = true;
     controls.target.z *= ratio;
     controls.cursor.z *= ratio;
     camera.position.z *= ratio;
@@ -485,7 +552,7 @@ async function main() {
     ['Junction pit', COLORS.junctionPit, 'pit round'],
     ['Selected', COLORS.selected, ''],
   ];
-  if (data.pipes.sized.includes(0)) legend.splice(2, 0, ['No size (drawn 0.15 m)', COLORS.noSize, '']);
+  if (data.pipes.sized.includes(0)) legend.splice(2, 0, ['No size (0.15 m assumed)', COLORS.noSize, '']);
   $('legend').innerHTML = legend.map(([label, hex, kind]) =>
     `<div><span class="swatch ${kind}" style="background:#${hex.toString(16).padStart(6, '0')}"></span>${label}</div>`
   ).join('');

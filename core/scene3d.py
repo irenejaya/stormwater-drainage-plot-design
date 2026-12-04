@@ -17,7 +17,8 @@ from .invert_interp import resolve_continuous_inverts
 from .pit_model import DS_INVERT_FOLLOW_PIPE, PlottedPit, is_junction_type, pit_levels
 from .plot_builder import is_box, pipe_rise
 
-PIT_DIAMETER = 1.0           # TUFLOW pits carry no plan size, so every pit is drawn this wide
+PIT_DIAMETER = 1.0           # TUFLOW pits carry no plan size, so a pit is drawn at least this wide
+PIT_WIDER_THAN_PIPE = 1.1    # ... and this much wider than the widest pipe meeting it
 MISSING_SIZE = 0.15          # drawn width/height of a pipe with no Width or Height
 PIT_TOLERANCE = 0.5          # snap distance from a pit to a pipe node (same as the long section)
 GROUND_MAX_POINTS = 300_000  # caps the ground mesh so laptop graphics stay smooth
@@ -120,9 +121,10 @@ def _node_heading(arriving, leaving):
 
 
 def match_network_pits(pipes, pit_records, ground_at=None, tolerance=PIT_TOLERANCE):
-    """Return ``(pits, headings, issues)``: a :class:`PlottedPit` for every pit
-    sitting on a node of ``pipes``, with its levels worked out by the
-    long-section rules, and the plan direction of its pipe (radians from east).
+    """Return ``(pits, headings, sizes, issues)``: a :class:`PlottedPit` for
+    every pit sitting on a node of ``pipes``, with its levels worked out by
+    the long-section rules, the plan direction of its pipe (radians from
+    east), and the plan size to draw it so the pipes meeting it fit inside.
 
     ``ground_at(point)`` returns the ground level at a pit, or ``None``.
     """
@@ -140,7 +142,7 @@ def match_network_pits(pipes, pit_records, ground_at=None, tolerance=PIT_TOLERAN
         buckets.setdefault(cell, []).append(node)
 
     tolerance_sq = tolerance * tolerance
-    pits, headings, issues = [], [], []
+    pits, headings, sizes, issues = [], [], [], []
     for pit in pit_records:
         px, py = pit.point.x(), pit.point.y()
         cx, cy = math.floor(px / tolerance), math.floor(py / tolerance)
@@ -187,7 +189,9 @@ def match_network_pits(pipes, pit_records, ground_at=None, tolerance=PIT_TOLERAN
             )
         )
         headings.append(_node_heading(arriving, leaving))
-    return pits, headings, issues
+        widest = max((pipe_section(p)[0] for p in arriving + leaving), default=0.0)
+        sizes.append(max(PIT_DIAMETER, PIT_WIDER_THAN_PIPE * widest))
+    return pits, headings, sizes, issues
 
 
 # -------------------------------------------------------------------- pipes
@@ -295,7 +299,7 @@ def build_scene(pipes, graph, pit_records, dem=None, title="", progress=None, is
         return None
 
     ground_at = _ground_sampler(dem) if dem is not None else None
-    pits, pit_headings, issues = match_network_pits(resolved, pit_records or [], ground_at)
+    pits, pit_headings, pit_sizes, issues = match_network_pits(resolved, pit_records or [], ground_at)
     report(40)
     if cancelled():
         return None
@@ -382,6 +386,7 @@ def build_scene(pipes, graph, pit_records, dem=None, title="", progress=None, is
             "xyz": pit_xyz,
             "junction": [1 if pit.is_junction else 0 for pit in pits],
             "heading": [round(angle, 3) for angle in pit_headings],
+            "size": [round(size, 3) for size in pit_sizes],
         },
         "pitDiameter": PIT_DIAMETER,
         "ground": ground,

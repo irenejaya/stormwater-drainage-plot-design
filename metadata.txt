@@ -35,9 +35,10 @@ server=False
 changelog=
     2.1 - 3D view
         * New 3D button (top-right toolbar, after Zoom full) opens the plotted network in 3D in your web browser: the traced upstream network, the selected chain, or the design alignment
-        * Pipes drawn at their real size along the digitised alignment (box culverts as boxes), pits from bottom to top by the long-section rules (open pits as purple squares lined up with their pipe, junction pits as yellow rounds), and the DEM as a shaded ground surface with an opacity slider and vertical exaggeration (opens at 8x)
+        * Pipes drawn round along the digitised alignment (box culverts as boxes), pits from bottom to top by the long-section rules (open pits as purple squares lined up with their pipe, junction pits as yellow rounds), and the DEM as a shaded ground surface with an opacity slider and vertical exaggeration (opens at 8x)
         * Zoom to full extent button, Home key or double-click on empty space fits the network on screen at the current viewing angle; panning stops about one network width away so the view can't get lost
         * An open pit over a DEM gap stands up to the highest pipe obvert instead of dropping to its US_Invert offset
+        * Vertical exaggeration grows pipes and pits evenly in every direction, so pipes stay round and their inverts, obverts and cover still line up with the stretched ground; bends inside a pipe get a rounded joint, and each pit is drawn 10% wider than the widest pipe meeting it (at least 1.0 m)
         * Click a pipe or pit in 3D to highlight and zoom to it on the QGIS map, with its attributes shown in the viewer
         * The scene is built in a background task and drawn by the browser, so QGIS stays responsive; the ground mesh is capped at about 300,000 points so it stays smooth on laptop graphics
         * Served from a local-only server (127.0.0.1 with a random key in the address) that stops when the panel closes; three.js 0.186.1 is bundled, so no internet is needed
