@@ -77,13 +77,37 @@ function buildPipes(data) {
   const segInstance = new Int32Array(segCount);
   const firstSeg = new Int32Array(pipes.id.length + 1).fill(-1);
 
+  const a = new THREE.Vector3();
+  const b = new THREE.Vector3();
+  const along = new THREE.Vector3();
+  const up = new THREE.Vector3();
+  const side = new THREE.Vector3();
+  const matrix = new THREE.Matrix4();
   const color = new THREE.Color();
   const used = [0, 0];
+
   for (let s = 0; s < segCount; s++) {
     const p = segPipe[s];
     if (firstSeg[p] < 0) firstSeg[p] = s;
+    a.fromArray(xyz, s * 6);
+    b.fromArray(xyz, s * 6 + 3);
+    along.subVectors(b, a);
+    const length = along.length();
+    along.divideScalar(length);
+    up.set(0, 0, 1).addScaledVector(along, -along.z);
+    if (up.lengthSq() < 1e-8) up.set(1, 0, 0).addScaledVector(along, -along.x);
+    up.normalize();
+    side.crossVectors(along, up);
+
+    const width = pipes.size[p * 2];
+    const height = pipes.size[p * 2 + 1];
+    matrix.makeBasis(
+      side.multiplyScalar(width), along.multiplyScalar(length), up.multiplyScalar(height));
+    matrix.setPosition(a.add(b).multiplyScalar(0.5));
+
     const kind = pipes.box[p] ? 1 : 0;
     const instance = used[kind]++;
+    meshes[kind].setMatrixAt(instance, matrix);
     meshes[kind].setColorAt(instance, color.setHex(pipeColor(pipes, p)));
     instancePipe[kind][instance] = p;
     segMesh[s] = kind;
@@ -95,71 +119,10 @@ function buildPipes(data) {
   }
   firstSeg[pipes.id.length] = segCount;
 
-  // A rounded joint at each bend inside a pipe fills the notch its two
-  // widened segments would otherwise leave at the outside of the corner.
-  const jointSeg = [];  // the segment each joint ends
-  for (let s = 0; s + 1 < segCount; s++) if (segPipe[s] === segPipe[s + 1]) jointSeg.push(s);
-  const joints = new THREE.InstancedMesh(
-    new THREE.SphereGeometry(0.5, 12, 8), material, Math.max(jointSeg.length, 1));
-  joints.count = jointSeg.length;
-  meshes.push(joints);
-  const jointPipe = new Int32Array(jointSeg.length);
-  const firstJoint = new Int32Array(pipes.id.length + 1).fill(-1);
-  jointSeg.forEach((s, j) => {
-    const p = segPipe[s];
-    jointPipe[j] = p;
-    if (firstJoint[p] < 0) firstJoint[p] = j;
-    joints.setColorAt(j, color.setHex(pipeColor(pipes, p)));
-  });
-  for (let p = pipes.id.length - 1, next = jointSeg.length; p >= 0; p--) {
-    if (firstJoint[p] < 0) firstJoint[p] = next; else next = firstJoint[p];
-  }
-  firstJoint[pipes.id.length] = jointSeg.length;
-  instancePipe.push(jointPipe);
-
-  for (const mesh of meshes) if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-
-  const a = new THREE.Vector3();
-  const b = new THREE.Vector3();
-  const along = new THREE.Vector3();
-  const up = new THREE.Vector3();
-  const side = new THREE.Vector3();
-  const matrix = new THREE.Matrix4();
-
-  // ``widthFactor`` widens each pipe across its run; its height stays true,
-  // so inverts, obverts and cover are unchanged.
-  function setWidth(widthFactor) {
-    for (let s = 0; s < segCount; s++) {
-      const p = segPipe[s];
-      a.fromArray(xyz, s * 6);
-      b.fromArray(xyz, s * 6 + 3);
-      along.subVectors(b, a);
-      const length = along.length();
-      along.divideScalar(length);
-      up.set(0, 0, 1).addScaledVector(along, -along.z);
-      if (up.lengthSq() < 1e-8) up.set(1, 0, 0).addScaledVector(along, -along.x);
-      up.normalize();
-      side.crossVectors(along, up);
-
-      const width = pipes.size[p * 2] * widthFactor;
-      const height = pipes.size[p * 2 + 1];
-      matrix.makeBasis(
-        side.multiplyScalar(width), along.multiplyScalar(length), up.multiplyScalar(height));
-      matrix.setPosition(a.add(b).multiplyScalar(0.5));
-      meshes[segMesh[s]].setMatrixAt(segInstance[s], matrix);
-    }
-    for (let j = 0; j < jointSeg.length; j++) {
-      const s = jointSeg[j];
-      const p = segPipe[s];
-      const width = pipes.size[p * 2] * widthFactor;
-      matrix.makeScale(width, width, pipes.size[p * 2 + 1]);
-      matrix.setPosition(xyz[s * 6 + 3], xyz[s * 6 + 4], xyz[s * 6 + 5]);
-      joints.setMatrixAt(j, matrix);
-    }
-    for (const mesh of meshes) {
-      mesh.instanceMatrix.needsUpdate = true;
-      mesh.computeBoundingSphere();
-    }
+  for (const mesh of meshes) {
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    mesh.computeBoundingSphere();
   }
 
   function paint(p, hex) {
@@ -168,15 +131,10 @@ function buildPipes(data) {
       meshes[segMesh[s]].setColorAt(segInstance[s], color);
       meshes[segMesh[s]].instanceColor.needsUpdate = true;
     }
-    for (let j = firstJoint[p]; j < firstJoint[p + 1]; j++) {
-      joints.setColorAt(j, color);
-      joints.instanceColor.needsUpdate = true;
-    }
   }
 
   return {
     meshes,
-    setWidth,
     pipeAt: (mesh, instanceId) => instancePipe[meshes.indexOf(mesh)][instanceId],
     highlight: (p, on) => paint(p, on ? COLORS.selected : pipeColor(pipes, p)),
   };
@@ -210,45 +168,37 @@ function buildPits(data) {
   const pitInstance = new Int32Array(count);
   const instancePit = [new Int32Array(open.count), new Int32Array(junction.count)];
   const used = [0, 0];
+  const matrix = new THREE.Matrix4();
   const color = new THREE.Color();
   for (let i = 0; i < count; i++) {
+    const [x, y, bottom, top] = pits.xyz.slice(i * 4, i * 4 + 4);
+    const height = Math.max(top - bottom, 0.05);
+    const heading = pits.heading ? pits.heading[i] : 0;
+    const c = Math.cos(heading) * size;
+    const s = Math.sin(heading) * size;
+    // The shape's own up axis (y) is turned to point up (z), and its sides to
+    // run along the pipe's plan direction.
+    matrix.set(
+      c, 0, s, x,
+      s, 0, -c, y,
+      0, height, 0, (bottom + top) / 2,
+      0, 0, 0, 1);
     const kind = pits.junction[i] ? 1 : 0;
     const instance = used[kind]++;
+    meshes[kind].setMatrixAt(instance, matrix);
     meshes[kind].setColorAt(instance, color.setHex(pitColor(pits, i)));
     pitMesh[i] = kind;
     pitInstance[i] = instance;
     instancePit[kind][instance] = i;
   }
-  for (const mesh of meshes) if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-
-  // ``widthFactor`` scales the pit's plan size with the pipes; its top and
-  // bottom levels stay true.
-  const matrix = new THREE.Matrix4();
-  function setWidth(widthFactor) {
-    for (let i = 0; i < count; i++) {
-      const [x, y, bottom, top] = pits.xyz.slice(i * 4, i * 4 + 4);
-      const height = Math.max(top - bottom, 0.05);
-      const heading = pits.heading ? pits.heading[i] : 0;
-      const c = Math.cos(heading) * size * widthFactor;
-      const s = Math.sin(heading) * size * widthFactor;
-      // The shape's own up axis (y) is turned to point up (z), and its sides
-      // to run along the pipe's plan direction.
-      matrix.set(
-        c, 0, s, x,
-        s, 0, -c, y,
-        0, height, 0, (bottom + top) / 2,
-        0, 0, 0, 1);
-      meshes[pitMesh[i]].setMatrixAt(pitInstance[i], matrix);
-    }
-    for (const mesh of meshes) {
-      mesh.instanceMatrix.needsUpdate = true;
-      mesh.computeBoundingSphere();
-    }
+  for (const mesh of meshes) {
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    mesh.computeBoundingSphere();
   }
 
   return {
     meshes,
-    setWidth,
     pitAt: (mesh, instanceId) => instancePit[meshes.indexOf(mesh)][instanceId],
     setVisible: (visible) => { for (const mesh of meshes) mesh.visible = visible; },
     highlight: (i, on) => {
@@ -332,6 +282,12 @@ function setGroundOpacity(ground, percent) {
 }
 
 // ------------------------------------------------------------------- main
+// Long names such as layer names wrap after an underscore rather than
+// mid-word.
+function breakable(text) {
+  return text.split('_').flatMap((part, i) => (i ? ['_', document.createElement('wbr'), part] : [part]));
+}
+
 async function main() {
   let scene;
   try {
@@ -372,9 +328,6 @@ async function main() {
   for (const mesh of pipes.meshes) world.add(mesh);
   const pits = buildPits(data);
   for (const mesh of pits.meshes) world.add(mesh);
-  const initialWidth = Number($('width').value);
-  pipes.setWidth(initialWidth);
-  pits.setWidth(initialWidth);
   const ground = data.ground && heights ? buildGround(data.ground, heights, data.origin[2]) : null;
   if (ground) world.add(ground.mesh);
 
@@ -453,21 +406,6 @@ async function main() {
     $('exag-value').textContent = `${k}×`;
     requestRender();
   });
-  // Rebuilding the instance matrices is cheap, but wait for the next frame so
-  // a fast drag of the slider only does it once per frame.
-  let pendingWidth = null;
-  $('width').addEventListener('input', (event) => {
-    $('width-value').textContent = `${event.target.value}×`;
-    const first = pendingWidth === null;
-    pendingWidth = Number(event.target.value);
-    if (!first) return;
-    requestAnimationFrame(() => {
-      pipes.setWidth(pendingWidth);
-      pits.setWidth(pendingWidth);
-      pendingWidth = null;
-      requestRender();
-    });
-  });
   $('opacity').addEventListener('input', (event) => {
     $('opacity-value').textContent = `${event.target.value}%`;
     if (ground) setGroundOpacity(ground, Number(event.target.value));
@@ -500,7 +438,7 @@ async function main() {
     ['Junction pit', COLORS.junctionPit, 'pit round'],
     ['Selected', COLORS.selected, ''],
   ];
-  if (data.pipes.sized.includes(0)) legend.splice(2, 0, ['No size (0.15 m assumed)', COLORS.noSize, '']);
+  if (data.pipes.sized.includes(0)) legend.splice(2, 0, ['No size (drawn 0.15 m)', COLORS.noSize, '']);
   $('legend').innerHTML = legend.map(([label, hex, kind]) =>
     `<div><span class="swatch ${kind}" style="background:#${hex.toString(16).padStart(6, '0')}"></span>${label}</div>`
   ).join('');
@@ -546,7 +484,7 @@ async function main() {
     for (const [label, value] of reply.rows || []) {
       const tr = rows.insertRow();
       tr.insertCell().textContent = label;
-      tr.insertCell().textContent = value;
+      tr.insertCell().append(...breakable(String(value)));
     }
     $('info-status').textContent = reply.ok ? 'Shown on the QGIS map.' : (reply.message || 'QGIS could not show it.');
   }

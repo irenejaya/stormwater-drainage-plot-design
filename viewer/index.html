@@ -45,12 +45,16 @@
   .swatch.pit { width: 10px; height: 10px; margin: 0 4px; }
   .swatch.round { border-radius: 50%; }
   #help { bottom: 12px; left: 12px; color: var(--muted); padding: 6px 10px; }
-  #info { top: 12px; right: 12px; width: 240px; display: none; }
-  #info .row { margin-bottom: 4px; }
-  #info h2 { font-size: 14px; margin: 0; }
+  #info {
+    top: 12px; right: 12px; width: 280px; max-width: calc(100vw - 24px); box-sizing: border-box;
+    max-height: calc(100vh - 70px); overflow-y: auto; display: none;
+  }
+  #info .row { margin-bottom: 4px; gap: 8px; align-items: flex-start; }
+  #info h2 { font-size: 14px; margin: 0; min-width: 0; overflow-wrap: anywhere; }
   #info table { width: 100%; border-collapse: collapse; }
-  #info td { padding: 1px 0; }
-  #info td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+  #info td { padding: 1px 0; vertical-align: top; }
+  #info td:first-child { white-space: nowrap; padding-right: 12px; color: var(--muted); }
+  #info td:last-child { text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
   #info-status { margin-top: 6px; color: var(--muted); }
   #close-info { padding: 0 7px; }
   #north {
@@ -79,8 +83,6 @@
   <div id="stats"></div>
   <label for="exag"><span class="row"><span>Vertical exaggeration</span><span id="exag-value">1×</span></span></label>
   <input autocomplete="off" id="exag" type="range" min="1" max="10" step="0.5" value="1">
-  <label for="width"><span class="row"><span>Pipe and pit width</span><span id="width-value">8×</span></span></label>
-  <input autocomplete="off" id="width" type="range" min="1" max="20" step="1" value="8">
   <label for="opacity"><span class="row"><span>Ground opacity</span><span id="opacity-value">60%</span></span></label>
   <input autocomplete="off" id="opacity" type="range" min="0" max="100" step="5" value="60">
   <div class="checks">
