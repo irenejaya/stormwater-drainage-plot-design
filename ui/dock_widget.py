@@ -1580,6 +1580,7 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
         scene.payload["sceneId"] = self._scene_id
         self._scene = scene
         self._viewer_server.set_scene(scene.payload, scene.ground)
+        scene.payload = None  # the server keeps the encoded copy; picks only need pipes/pits
         QDesktopServices.openUrl(QUrl(self._viewer_server.url()))
 
         bar.pushMessage(

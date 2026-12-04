@@ -15,8 +15,8 @@ const COLORS = {
   pipe: 0x3b6ea5,
   box: 0x2a9d8f,
   noSize: 0xa7a7a7,
-  openPit: 0x3a3f44,
-  junctionPit: 0x9aa5b1,
+  openPit: 0x8e44ad,      // purple, drawn square
+  junctionPit: 0xf1c40f,  // yellow, drawn round
   selected: 0xff6a00,
   groundLow: 0x9fae84,
   groundHigh: 0xcbb08a,
@@ -146,38 +146,64 @@ function pipeColor(pipes, p) {
 }
 
 // ------------------------------------------------------------------- pits
+// Open pits (Q, C, R, ...) are square, turned to line up with their pipe;
+// junction pits (Type NULL, blank or node) are round.
 function buildPits(data) {
   const pits = data.pits;
   const count = pits.id.length;
-  const diameter = data.pitDiameter;
-  const mesh = new THREE.InstancedMesh(
-    new THREE.CylinderGeometry(0.5, 0.5, 1, 12, 1, false),
-    new THREE.MeshLambertMaterial({ color: 0xffffff }),
-    Math.max(count, 1));
-  mesh.count = count;
+  const size = data.pitDiameter;
+  let junctionCount = 0;
+  for (let i = 0; i < count; i++) if (pits.junction[i]) junctionCount++;
 
+  const material = new THREE.MeshLambertMaterial({ color: 0xffffff });
+  const open = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(1, 1, 1), material, Math.max(count - junctionCount, 1));
+  const junction = new THREE.InstancedMesh(
+    new THREE.CylinderGeometry(0.5, 0.5, 1, 16, 1, false), material, Math.max(junctionCount, 1));
+  open.count = count - junctionCount;
+  junction.count = junctionCount;
+  const meshes = [open, junction];
+
+  const pitMesh = new Uint8Array(count);       // 0 open, 1 junction
+  const pitInstance = new Int32Array(count);
+  const instancePit = [new Int32Array(open.count), new Int32Array(junction.count)];
+  const used = [0, 0];
   const matrix = new THREE.Matrix4();
   const color = new THREE.Color();
   for (let i = 0; i < count; i++) {
     const [x, y, bottom, top] = pits.xyz.slice(i * 4, i * 4 + 4);
     const height = Math.max(top - bottom, 0.05);
-    // The cylinder's own axis (y) is turned to point up (z).
+    const heading = pits.heading ? pits.heading[i] : 0;
+    const c = Math.cos(heading) * size;
+    const s = Math.sin(heading) * size;
+    // The shape's own up axis (y) is turned to point up (z), and its sides to
+    // run along the pipe's plan direction.
     matrix.set(
-      diameter, 0, 0, x,
-      0, 0, -diameter, y,
+      c, 0, s, x,
+      s, 0, -c, y,
       0, height, 0, (bottom + top) / 2,
       0, 0, 0, 1);
-    mesh.setMatrixAt(i, matrix);
-    mesh.setColorAt(i, color.setHex(pitColor(pits, i)));
+    const kind = pits.junction[i] ? 1 : 0;
+    const instance = used[kind]++;
+    meshes[kind].setMatrixAt(instance, matrix);
+    meshes[kind].setColorAt(instance, color.setHex(pitColor(pits, i)));
+    pitMesh[i] = kind;
+    pitInstance[i] = instance;
+    instancePit[kind][instance] = i;
   }
-  mesh.instanceMatrix.needsUpdate = true;
-  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-  mesh.computeBoundingSphere();
+  for (const mesh of meshes) {
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    mesh.computeBoundingSphere();
+  }
 
   return {
-    mesh,
+    meshes,
+    pitAt: (mesh, instanceId) => instancePit[meshes.indexOf(mesh)][instanceId],
+    setVisible: (visible) => { for (const mesh of meshes) mesh.visible = visible; },
     highlight: (i, on) => {
-      mesh.setColorAt(i, color.setHex(on ? COLORS.selected : pitColor(pits, i)));
+      const mesh = meshes[pitMesh[i]];
+      mesh.setColorAt(pitInstance[i], color.setHex(on ? COLORS.selected : pitColor(pits, i)));
       mesh.instanceColor.needsUpdate = true;
     },
   };
@@ -295,7 +321,7 @@ async function main() {
   const pipes = buildPipes(data);
   for (const mesh of pipes.meshes) world.add(mesh);
   const pits = buildPits(data);
-  world.add(pits.mesh);
+  for (const mesh of pits.meshes) world.add(mesh);
   const ground = data.ground && heights ? buildGround(data.ground, heights, data.origin[2]) : null;
   if (ground) world.add(ground.mesh);
 
@@ -384,7 +410,7 @@ async function main() {
     requestRender();
   });
   $('show-pits').addEventListener('change', (event) => {
-    pits.mesh.visible = event.target.checked;
+    pits.setVisible(event.target.checked);
     requestRender();
   });
   $('reset').addEventListener('click', () => { resetView(); requestRender(); });
@@ -402,8 +428,8 @@ async function main() {
   const legend = [
     ['Circular pipe', COLORS.pipe, ''],
     ['Box culvert', COLORS.box, ''],
-    ['Open pit', COLORS.openPit, 'pit'],
-    ['Junction pit', COLORS.junctionPit, 'pit'],
+    ['Open pit (Q, C, R ...)', COLORS.openPit, 'pit'],
+    ['Junction pit', COLORS.junctionPit, 'pit round'],
     ['Selected', COLORS.selected, ''],
   ];
   if (data.pipes.sized.includes(0)) legend.splice(2, 0, ['No size (drawn 0.15 m)', COLORS.noSize, '']);
@@ -471,12 +497,12 @@ async function main() {
       -((event.clientY - rect.top) / rect.height) * 2 + 1);
     raycaster.setFromCamera(pointer, camera);
     const targets = pipes.meshes.filter((mesh) => mesh.count > 0);
-    if (pits.mesh.visible && pits.mesh.count > 0) targets.push(pits.mesh);
+    for (const mesh of pits.meshes) if (mesh.visible && mesh.count > 0) targets.push(mesh);
     const hit = raycaster.intersectObjects(targets, false)[0];
     if (!hit) {
       clearSelection();
-    } else if (hit.object === pits.mesh) {
-      select('pit', hit.instanceId);
+    } else if (pits.meshes.includes(hit.object)) {
+      select('pit', pits.pitAt(hit.object, hit.instanceId));
     } else {
       select('pipe', pipes.pipeAt(hit.object, hit.instanceId));
     }

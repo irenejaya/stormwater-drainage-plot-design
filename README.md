@@ -251,8 +251,10 @@ What it shows:
   0.15 m wide in light grey. Multi-barrel pipes are drawn as one barrel; the
   barrel count is in the info panel.
 - **Pits** from their bottom to their top level, by the same rules as the long
-  section. TUFLOW pits have no plan size, so every pit is drawn 1.0 m wide. Open
-  pits are dark, junction pits light grey.
+  section. TUFLOW pits have no plan size, so every pit is drawn 1.0 m wide.
+  Open pits (`Q`, `C`, `R` and any other type) are purple squares, turned to
+  line up with their pipe. Junction pits (Type `NULL`, blank or `node`) are
+  yellow and round.
 - **Ground** from the Ground (DEM) layer, covering the network plus 25 m. The
   DEM is read once and resampled so the ground mesh stays under about 300,000
   points (never finer than the DEM itself), which keeps it smooth on laptop

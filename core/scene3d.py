@@ -107,9 +107,22 @@ def _resolve_one(pipe, graph):
 
 
 # --------------------------------------------------------------------- pits
+def _node_heading(arriving, leaving):
+    """Plan direction (radians from east) of the pipe leaving a node, else of
+    the pipe arriving there, so a square pit can be lined up with its pipe."""
+    if leaving:
+        a, b = leaving[0].vertices[0], leaving[0].vertices[1]
+    elif arriving:
+        a, b = arriving[0].vertices[-2], arriving[0].vertices[-1]
+    else:
+        return 0.0
+    return math.atan2(b.y() - a.y(), b.x() - a.x())
+
+
 def match_network_pits(pipes, pit_records, ground_at=None, tolerance=PIT_TOLERANCE):
-    """Return ``(pits, issues)``: a :class:`PlottedPit` for every pit sitting on
-    a node of ``pipes``, with its levels worked out by the long-section rules.
+    """Return ``(pits, headings, issues)``: a :class:`PlottedPit` for every pit
+    sitting on a node of ``pipes``, with its levels worked out by the
+    long-section rules, and the plan direction of its pipe (radians from east).
 
     ``ground_at(point)`` returns the ground level at a pit, or ``None``.
     """
@@ -127,7 +140,7 @@ def match_network_pits(pipes, pit_records, ground_at=None, tolerance=PIT_TOLERAN
         buckets.setdefault(cell, []).append(node)
 
     tolerance_sq = tolerance * tolerance
-    pits, issues = [], []
+    pits, headings, issues = [], [], []
     for pit in pit_records:
         px, py = pit.point.x(), pit.point.y()
         cx, cy = math.floor(px / tolerance), math.floor(py / tolerance)
@@ -164,7 +177,8 @@ def match_network_pits(pipes, pit_records, ground_at=None, tolerance=PIT_TOLERAN
                 is_junction=is_junction_type(pit.pit_type),
             )
         )
-    return pits, issues
+        headings.append(_node_heading(arriving, leaving))
+    return pits, headings, issues
 
 
 # -------------------------------------------------------------------- pipes
@@ -272,7 +286,7 @@ def build_scene(pipes, graph, pit_records, dem=None, title="", progress=None, is
         return None
 
     ground_at = _ground_sampler(dem) if dem is not None else None
-    pits, issues = match_network_pits(resolved, pit_records or [], ground_at)
+    pits, pit_headings, issues = match_network_pits(resolved, pit_records or [], ground_at)
     report(40)
     if cancelled():
         return None
@@ -358,6 +372,7 @@ def build_scene(pipes, graph, pit_records, dem=None, title="", progress=None, is
             "id": [pit.id_label for pit in pits],
             "xyz": pit_xyz,
             "junction": [1 if pit.is_junction else 0 for pit in pits],
+            "heading": [round(angle, 3) for angle in pit_headings],
         },
         "pitDiameter": PIT_DIAMETER,
         "ground": ground,
