@@ -172,6 +172,19 @@ def _pit_bottom(pit, upstream_pipe, downstream_pipe):
     return None
 
 
+def pit_levels(pit, ground_elev, upstream_pipe, downstream_pipe):
+    """``(bottom, top)`` for a pit standing at one spot, by the same rules as the
+    long section. ``ground_elev`` is the ground level there (``None`` without a
+    DEM). Either level is ``None`` when it can't be worked out."""
+    ground_xy = [(0.0, ground_elev)] if ground_elev is not None else []
+    bottom = _pit_bottom(pit, upstream_pipe, downstream_pipe)
+    if is_junction_type(pit.pit_type):
+        top = _junction_top(ground_xy, 0.0, upstream_pipe, downstream_pipe)
+    else:
+        top = _pit_top(pit, ground_xy, 0.0)
+    return bottom, top
+
+
 def match_pits_to_path(pipes, us_stations, ds_stations, pit_records, ground_xy, tolerance=0.5):
     """Return ``(plotted_pits, issues)`` for every pit sitting on this path.
 

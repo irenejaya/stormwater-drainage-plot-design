@@ -9,7 +9,9 @@ from qgis.core import (
     QgsApplication,
     QgsMapLayerProxyModel,
     QgsProject,
+    QgsRectangle,
     QgsSnappingConfig,
+    QgsTask,
     QgsTolerance,
     QgsVectorLayer,
 )
@@ -20,8 +22,8 @@ from qgis.gui import (
     QgsMapLayerComboBox,
     QgsVertexMarker,
 )
-from qgis.PyQt.QtCore import QEvent, QObject, Qt, QSize, QTimer
-from qgis.PyQt.QtGui import QColor
+from qgis.PyQt.QtCore import QEvent, QObject, Qt, QSize, QTimer, QUrl
+from qgis.PyQt.QtGui import QColor, QDesktopServices
 from qgis.PyQt.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -50,19 +52,23 @@ from qgis.PyQt.QtWidgets import (
 
 from ..constants import MESSAGE_TAG, PLUGIN_NAME
 from ..core import design as design_core
-from ..core import field_utils, pit_model, profile_export
+from ..core import field_utils, pit_model, profile_export, scene3d
 from ..core.chainage import build_chainage, path_length, point_at_distance
 from ..core.ground_sampler import find_ground_gaps, sample_ground_along_path
 from ..core.invert_interp import resolve_continuous_inverts
 from ..core.network_graph import build_pipe_graph
 from ..core.pit_model import match_pits_to_path
+from ..core.plot_builder import pipe_tooltip, pit_tooltip
 from ..core.profile_model import ProfileData
 from ..core.trace import Path, collect_upstream_network, enumerate_upstream_paths, order_selected_chain
 from .layer_list import LayerListWidget
 from .plot_view import ProfilePlotView
+from .viewer_server import ViewerServer
 
 # Map scale used when clicking a pit in the plot (a point has no extent to fit).
 PIT_ZOOM_SCALE = 250
+# The browser 3D viewer's page and scripts, served by ViewerServer.
+VIEWER_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "viewer")
 
 class _CountBadge(QLabel):
     """"N layers" text pinned to the top-right of a collapsible box's title row.
@@ -113,6 +119,13 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
         self._current_profile = None
         self._pinned = False  # a clicked plot feature keeps its map highlight
         self._chainage_marker = None
+
+        # 3D view: built in a background task, served to the browser locally.
+        self._viewer_server = None
+        self._scene = None
+        self._scene_id = 0
+        self._scene_task = None
+        self._scene_generation = 0  # bumped to ignore a task that finishes after close
 
         # Design mode: pipes are digitised straight into a design layer.
         self._design_layer = None
@@ -174,6 +187,13 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
             "Zoom full (fit the whole profile)",
             lambda: self._plot_view.zoom_full(),
             fallback_text="Zoom full",
+        ))
+        corner_layout.addWidget(self._icon_button(
+            "mActionNew3DMap.svg",
+            "Open the plotted network in 3D, in your web browser. Click a pipe "
+            "or pit there to find it on the map.",
+            self._on_open_3d,
+            fallback_text="3D",
         ))
         divider = QFrame()
         divider.setFrameShape(QFrame.Shape.VLine)
@@ -1464,10 +1484,165 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
         self._highlight = highlight
         self._highlight_key = key
 
+    # ------------------------------------------------------------- 3D view
+    def _on_open_3d(self):
+        """Open the plotted network in 3D, in the web browser.
+
+        Shows what the plot traced (the whole upstream network, or the selected
+        chain), or the design alignment in design mode. The scene is built in a
+        background task so QGIS stays responsive, then served to the browser
+        from a local server. Rendering happens in the browser, outside QGIS.
+        """
+        bar = self._iface.messageBar()
+        if self._scene_task is not None:
+            bar.pushMessage(MESSAGE_TAG, "The 3D view is still being built.",
+                            level=Qgis.MessageLevel.Info, duration=4)
+            return
+        if self._design_active:
+            pipes, graph, pit_records = list(self._design_records), None, []
+            title = "Design alignment"
+        else:
+            pipes, graph, pit_records = list(self._upstream_pipes), self._graph, list(self._pit_records)
+            if self._paths and self._paths[0].label == "Selected pipes":
+                title = "Selected pipes"
+            elif self._paths:
+                title = f"Upstream of {self._paths[0].pipes[-1].id_label}"
+            else:
+                title = "Network"
+        if not pipes:
+            QMessageBox.information(
+                self, MESSAGE_TAG,
+                "Run a plot first. The 3D view shows the network the plot traced "
+                "(or the design alignment in design mode).",
+            )
+            return
+
+        dem = None
+        dem_layer = self._dem_combo.currentLayer()
+        if dem_layer is not None:
+            extent = dem_layer.extent()
+            dem = scene3d.DemSource(
+                # A provider is not thread-safe: the task gets its own clone.
+                provider=dem_layer.dataProvider().clone(),
+                extent=(extent.xMinimum(), extent.yMinimum(), extent.xMaximum(), extent.yMaximum()),
+                cell=max(dem_layer.rasterUnitsPerPixelX(), dem_layer.rasterUnitsPerPixelY()),
+                make_rect=QgsRectangle,
+            )
+
+        self._scene_generation += 1
+        generation = self._scene_generation
+        task = QgsTask.fromFunction(
+            "Building 3D network view",
+            self._build_scene_task,
+            pipes, graph, pit_records, dem, title,
+            on_finished=lambda exception, scene=None: self._on_scene_built(generation, exception, scene),
+        )
+        self._scene_task = task
+        QgsApplication.taskManager().addTask(task)
+        bar.pushMessage(
+            MESSAGE_TAG,
+            f"Building the 3D view of {len(pipes)} pipe(s). It opens in your web browser when ready.",
+            level=Qgis.MessageLevel.Info, duration=4,
+        )
+
+    @staticmethod
+    def _build_scene_task(task, pipes, graph, pit_records, dem, title):
+        return scene3d.build_scene(
+            pipes, graph, pit_records, dem=dem, title=title,
+            progress=task.setProgress, is_canceled=task.isCanceled,
+        )
+
+    def _on_scene_built(self, generation, exception, scene):
+        if generation != self._scene_generation:
+            return  # the panel was closed (or a newer build started) meanwhile
+        self._scene_task = None
+        bar = self._iface.messageBar()
+        if exception is not None:
+            bar.pushMessage(MESSAGE_TAG, f"Could not build the 3D view: {exception}",
+                            level=Qgis.MessageLevel.Critical, duration=10)
+            return
+        if scene is None:
+            return  # cancelled
+        if not scene.payload:
+            bar.pushMessage(MESSAGE_TAG, "None of the plotted pipes has invert levels, so "
+                            "there is nothing to show in 3D.",
+                            level=Qgis.MessageLevel.Warning, duration=8)
+            return
+
+        if self._viewer_server is None:
+            self._viewer_server = ViewerServer(VIEWER_DIR, self)
+            self._viewer_server.set_pick_handler(self._on_viewer_pick)
+        if not self._viewer_server.start():
+            QMessageBox.critical(self, MESSAGE_TAG, "Could not start the local server for the "
+                                 f"3D view: {self._viewer_server.error_text()}")
+            return
+        self._scene_id += 1
+        scene.payload["sceneId"] = self._scene_id
+        self._scene = scene
+        self._viewer_server.set_scene(scene.payload, scene.ground)
+        QDesktopServices.openUrl(QUrl(self._viewer_server.url()))
+
+        bar.pushMessage(
+            MESSAGE_TAG,
+            f"3D view opened in your web browser ({len(scene.pipes)} pipes, {len(scene.pits)} pits). "
+            "Click a pipe or pit there to find it on this map.",
+            level=Qgis.MessageLevel.Success, duration=8,
+        )
+        if scene.skipped:
+            ids = ", ".join(scene.skipped[:5]) + (" ..." if len(scene.skipped) > 5 else "")
+            bar.pushMessage(
+                MESSAGE_TAG,
+                f"{len(scene.skipped)} pipe(s) have no usable invert and are not drawn in 3D: {ids}",
+                level=Qgis.MessageLevel.Warning, duration=10,
+            )
+
+    def _on_viewer_pick(self, query):
+        """A pipe or pit was clicked in the browser: highlight and zoom to it
+        here, and send its details back for the viewer's info panel."""
+        scene = self._scene
+        try:
+            scene_id = int(query.get("scene", -1))
+            index = int(query.get("i", -1))
+        except ValueError:
+            return {"ok": False, "message": "Bad request."}
+        if scene is None or scene_id != self._scene_id:
+            return {"ok": False, "message": "This 3D view is out of date. Reload the page to "
+                                            "see the latest one from QGIS."}
+
+        kind = query.get("kind")
+        if kind == "pipe" and 0 <= index < len(scene.pipes):
+            feature = scene.pipes[index]
+            title, rows = pipe_tooltip(feature)
+            show = self._highlight_pipe
+        elif kind == "pit" and 0 <= index < len(scene.pits):
+            feature = scene.pits[index]
+            title, rows = pit_tooltip(feature)
+            show = self._highlight_pit
+        else:
+            return {"ok": False, "message": "Nothing to show."}
+
+        rows = [[label, value] for label, value in rows]
+        try:
+            rows.append(["Layer", feature.layer.name()])
+            show(feature, zoom=True)
+        except RuntimeError:  # the layer has been removed from the project
+            return {"ok": False, "title": title, "rows": rows,
+                    "message": "Its layer is no longer in the QGIS project."}
+        return {"ok": True, "title": title, "rows": rows}
+
     # ------------------------------------------------------------- cleanup
     def closeEvent(self, event):
         if self._highlight is not None:
             self._highlight.hide()
         if self._chainage_marker is not None:
             self._chainage_marker.hide()
+        if self._scene_task is not None:
+            self._scene_generation += 1  # ignore its result
+            try:
+                self._scene_task.cancel()
+            except RuntimeError:  # already finished and deleted by the task manager
+                pass
+            self._scene_task = None
+        if self._viewer_server is not None:
+            self._viewer_server.stop()
         super().closeEvent(event)

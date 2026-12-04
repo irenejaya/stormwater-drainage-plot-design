@@ -1,0 +1,495 @@
+// 3D view of a traced pipe network, served by the QGIS plugin from 127.0.0.1.
+//
+// The plugin sends scene.json (pipe segments, pits, ground grid layout) and
+// ground.bin (float32 heights). Coordinates are relative to scene.origin, with
+// z up. Pipes and pits are drawn as instanced meshes (one draw call per kind),
+// so tens of thousands of them stay smooth. Clicking one calls pick?... and
+// the plugin highlights and zooms to that feature on the QGIS map.
+
+import * as THREE from 'three';
+import { MapControls } from 'three/addons/controls/MapControls.js';
+
+THREE.Object3D.DEFAULT_UP.set(0, 0, 1);
+
+const COLORS = {
+  pipe: 0x3b6ea5,
+  box: 0x2a9d8f,
+  noSize: 0xa7a7a7,
+  openPit: 0x3a3f44,
+  junctionPit: 0x9aa5b1,
+  selected: 0xff6a00,
+  groundLow: 0x9fae84,
+  groundHigh: 0xcbb08a,
+};
+const CLICK_SLOP_PX = 4;
+
+const $ = (id) => document.getElementById(id);
+
+function showOverlay(message, isError = false) {
+  const overlay = $('overlay');
+  overlay.textContent = message;
+  overlay.classList.toggle('error', isError);
+  overlay.hidden = false;
+}
+
+async function loadScene() {
+  const response = await fetch('scene.json', { cache: 'no-store' });
+  if (!response.ok) throw new Error(`scene.json: HTTP ${response.status}`);
+  const data = await response.json();
+  let heights = null;
+  if (data.ground) {
+    const ground = await fetch('ground.bin', { cache: 'no-store' });
+    if (ground.ok) {
+      heights = new Float32Array(await ground.arrayBuffer());
+      if (heights.length !== data.ground.nx * data.ground.ny) heights = null;
+    }
+  }
+  return { data, heights };
+}
+
+// ------------------------------------------------------------------ pipes
+// Each segment becomes one instance of a unit cylinder (circular pipes) or a
+// unit box (box culverts), stretched along the segment and sized to the
+// pipe's width and height. The box keeps its height axis as close to
+// vertical as the segment allows.
+function buildPipes(data) {
+  const pipes = data.pipes;
+  const xyz = data.segments.xyz;
+  const segPipe = data.segments.pipe;
+  const segCount = segPipe.length;
+
+  let cylCount = 0;
+  let boxCount = 0;
+  for (let s = 0; s < segCount; s++) {
+    if (pipes.box[segPipe[s]]) boxCount++; else cylCount++;
+  }
+
+  const material = new THREE.MeshLambertMaterial({ color: 0xffffff, side: THREE.DoubleSide });
+  const cyl = new THREE.InstancedMesh(
+    new THREE.CylinderGeometry(0.5, 0.5, 1, 10, 1, true), material, Math.max(cylCount, 1));
+  const box = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), material, Math.max(boxCount, 1));
+  cyl.count = cylCount;
+  box.count = boxCount;
+
+  const meshes = [cyl, box];
+  const instancePipe = [new Int32Array(cylCount), new Int32Array(boxCount)];
+  const segMesh = new Uint8Array(segCount);
+  const segInstance = new Int32Array(segCount);
+  const firstSeg = new Int32Array(pipes.id.length + 1).fill(-1);
+
+  const a = new THREE.Vector3();
+  const b = new THREE.Vector3();
+  const along = new THREE.Vector3();
+  const up = new THREE.Vector3();
+  const side = new THREE.Vector3();
+  const matrix = new THREE.Matrix4();
+  const color = new THREE.Color();
+  const used = [0, 0];
+
+  for (let s = 0; s < segCount; s++) {
+    const p = segPipe[s];
+    if (firstSeg[p] < 0) firstSeg[p] = s;
+    a.fromArray(xyz, s * 6);
+    b.fromArray(xyz, s * 6 + 3);
+    along.subVectors(b, a);
+    const length = along.length();
+    along.divideScalar(length);
+    up.set(0, 0, 1).addScaledVector(along, -along.z);
+    if (up.lengthSq() < 1e-8) up.set(1, 0, 0).addScaledVector(along, -along.x);
+    up.normalize();
+    side.crossVectors(along, up);
+
+    const width = pipes.size[p * 2];
+    const height = pipes.size[p * 2 + 1];
+    matrix.makeBasis(
+      side.multiplyScalar(width), along.multiplyScalar(length), up.multiplyScalar(height));
+    matrix.setPosition(a.add(b).multiplyScalar(0.5));
+
+    const kind = pipes.box[p] ? 1 : 0;
+    const instance = used[kind]++;
+    meshes[kind].setMatrixAt(instance, matrix);
+    meshes[kind].setColorAt(instance, color.setHex(pipeColor(pipes, p)));
+    instancePipe[kind][instance] = p;
+    segMesh[s] = kind;
+    segInstance[s] = instance;
+  }
+  // Segments of one pipe are contiguous, so a pipe owns firstSeg[p]..firstSeg[next).
+  for (let p = pipes.id.length - 1, next = segCount; p >= 0; p--) {
+    if (firstSeg[p] < 0) firstSeg[p] = next; else next = firstSeg[p];
+  }
+  firstSeg[pipes.id.length] = segCount;
+
+  for (const mesh of meshes) {
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    mesh.computeBoundingSphere();
+  }
+
+  function paint(p, hex) {
+    color.setHex(hex);
+    for (let s = firstSeg[p]; s < firstSeg[p + 1]; s++) {
+      meshes[segMesh[s]].setColorAt(segInstance[s], color);
+      meshes[segMesh[s]].instanceColor.needsUpdate = true;
+    }
+  }
+
+  return {
+    meshes,
+    pipeAt: (mesh, instanceId) => instancePipe[meshes.indexOf(mesh)][instanceId],
+    highlight: (p, on) => paint(p, on ? COLORS.selected : pipeColor(pipes, p)),
+  };
+}
+
+function pipeColor(pipes, p) {
+  if (!pipes.sized[p]) return COLORS.noSize;
+  return pipes.box[p] ? COLORS.box : COLORS.pipe;
+}
+
+// ------------------------------------------------------------------- pits
+function buildPits(data) {
+  const pits = data.pits;
+  const count = pits.id.length;
+  const diameter = data.pitDiameter;
+  const mesh = new THREE.InstancedMesh(
+    new THREE.CylinderGeometry(0.5, 0.5, 1, 12, 1, false),
+    new THREE.MeshLambertMaterial({ color: 0xffffff }),
+    Math.max(count, 1));
+  mesh.count = count;
+
+  const matrix = new THREE.Matrix4();
+  const color = new THREE.Color();
+  for (let i = 0; i < count; i++) {
+    const [x, y, bottom, top] = pits.xyz.slice(i * 4, i * 4 + 4);
+    const height = Math.max(top - bottom, 0.05);
+    // The cylinder's own axis (y) is turned to point up (z).
+    matrix.set(
+      diameter, 0, 0, x,
+      0, 0, -diameter, y,
+      0, height, 0, (bottom + top) / 2,
+      0, 0, 0, 1);
+    mesh.setMatrixAt(i, matrix);
+    mesh.setColorAt(i, color.setHex(pitColor(pits, i)));
+  }
+  mesh.instanceMatrix.needsUpdate = true;
+  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  mesh.computeBoundingSphere();
+
+  return {
+    mesh,
+    highlight: (i, on) => {
+      mesh.setColorAt(i, color.setHex(on ? COLORS.selected : pitColor(pits, i)));
+      mesh.instanceColor.needsUpdate = true;
+    },
+  };
+}
+
+function pitColor(pits, i) {
+  return pits.junction[i] ? COLORS.junctionPit : COLORS.openPit;
+}
+
+// ----------------------------------------------------------------- ground
+function buildGround(grid, heights, originZ) {
+  const { nx, ny, dx, dy, x0, y0 } = grid;
+  const positions = new Float32Array(nx * ny * 3);
+  const colors = new Float32Array(nx * ny * 3);
+
+  let low = Infinity;
+  let high = -Infinity;
+  for (const h of heights) {
+    if (Number.isFinite(h)) { if (h < low) low = h; if (h > high) high = h; }
+  }
+  if (!Number.isFinite(low)) return null;
+  const span = Math.max(high - low, 1e-6);
+  const lowColor = new THREE.Color(COLORS.groundLow);
+  const highColor = new THREE.Color(COLORS.groundHigh);
+  const color = new THREE.Color();
+
+  for (let r = 0; r < ny; r++) {
+    for (let c = 0; c < nx; c++) {
+      const i = r * nx + c;
+      const h = heights[i];
+      const valid = Number.isFinite(h);
+      positions[i * 3] = x0 + c * dx;
+      positions[i * 3 + 1] = y0 - r * dy;
+      positions[i * 3 + 2] = valid ? h - originZ : 0;
+      color.lerpColors(lowColor, highColor, valid ? (h - low) / span : 0);
+      color.toArray(colors, i * 3);
+    }
+  }
+
+  // Two triangles per cell, each dropped where a corner has no data.
+  const index = [];
+  const ok = (i) => Number.isFinite(heights[i]);
+  for (let r = 0; r < ny - 1; r++) {
+    for (let c = 0; c < nx - 1; c++) {
+      const nw = r * nx + c;
+      const ne = nw + 1;
+      const sw = nw + nx;
+      const se = sw + 1;
+      if (ok(nw) && ok(sw) && ok(ne)) index.push(nw, sw, ne);
+      if (ok(ne) && ok(sw) && ok(se)) index.push(ne, sw, se);
+    }
+  }
+  if (!index.length) return null;
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geometry.setIndex(new THREE.BufferAttribute(new Uint32Array(index), 1));
+  geometry.computeVertexNormals();
+
+  const material = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+  const mesh = new THREE.Mesh(geometry, material);
+  return { mesh, low: low - originZ, high: high - originZ };
+}
+
+function setGroundOpacity(ground, percent) {
+  const material = ground.mesh.material;
+  const opacity = percent / 100;
+  const transparent = opacity < 1;
+  // A see-through ground must not hide the pipes behind it in the depth buffer.
+  if (material.transparent !== transparent) material.needsUpdate = true;
+  material.transparent = transparent;
+  material.depthWrite = !transparent;
+  material.opacity = opacity;
+  ground.mesh.visible = $('show-ground').checked && opacity > 0;
+}
+
+// ------------------------------------------------------------------- main
+async function main() {
+  let scene;
+  try {
+    scene = await loadScene();
+  } catch (error) {
+    showOverlay(`Could not load the 3D scene from QGIS (${error.message}). ` +
+      'Open the 3D view again from the plugin.', true);
+    return;
+  }
+  const { data, heights } = scene;
+  if (!data.segments || !data.segments.pipe.length) {
+    showOverlay('There are no pipes with invert levels to draw.', true);
+    return;
+  }
+
+  let renderer;
+  try {
+    renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, logarithmicDepthBuffer: true });
+  } catch (error) {
+    showOverlay('This browser could not start 3D graphics (WebGL). ' +
+      'Try a current version of Chrome, Edge or Firefox.', true);
+    return;
+  }
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.setClearColor(0x000000, 0);
+  $('view').appendChild(renderer.domElement);
+
+  const scene3d = new THREE.Scene();
+  const world = new THREE.Group();  // scale.z is the vertical exaggeration
+  scene3d.add(world);
+  scene3d.add(new THREE.HemisphereLight(0xffffff, 0x8c7b68, 1.8));
+  const sun = new THREE.DirectionalLight(0xffffff, 2.2);
+  sun.position.set(-1, 1, 1.5);  // from the north-west, like a hillshade
+  scene3d.add(sun);
+
+  const pipes = buildPipes(data);
+  for (const mesh of pipes.meshes) world.add(mesh);
+  const pits = buildPits(data);
+  world.add(pits.mesh);
+  const ground = data.ground && heights ? buildGround(data.ground, heights, data.origin[2]) : null;
+  if (ground) world.add(ground.mesh);
+
+  // ---- camera and controls
+  const bounds = new THREE.Box3();
+  const xyz = data.segments.xyz;
+  for (let i = 0; i < xyz.length; i += 3) bounds.expandByPoint(new THREE.Vector3(xyz[i], xyz[i + 1], xyz[i + 2]));
+  for (let i = 0; i < data.pits.xyz.length; i += 4) {
+    const [x, y, bottom, top] = data.pits.xyz.slice(i, i + 4);
+    bounds.expandByPoint(new THREE.Vector3(x, y, bottom));
+    bounds.expandByPoint(new THREE.Vector3(x, y, top));
+  }
+  const planSize = Math.max(bounds.max.x - bounds.min.x, bounds.max.y - bounds.min.y, 20);
+
+  const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.05, planSize * 50 + 2000);
+  const controls = new MapControls(camera, renderer.domElement);
+  controls.zoomToCursor = true;
+  controls.maxDistance = planSize * 10;
+
+  function resetView() {
+    const k = world.scale.z;
+    const centre = bounds.getCenter(new THREE.Vector3());
+    centre.z *= k;
+    const distance = (planSize / 2) / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * 1.05;
+    const elevation = THREE.MathUtils.degToRad(50);
+    controls.target.copy(centre);
+    camera.position.set(centre.x, centre.y - distance * Math.cos(elevation), centre.z + distance * Math.sin(elevation));
+    controls.update();
+  }
+
+  // ---- render on demand (no constant redraw, easy on laptop batteries)
+  let frameQueued = false;
+  const north = $('north-arrow');
+  const northA = new THREE.Vector3();
+  const northB = new THREE.Vector3();
+  function render() {
+    frameQueued = false;
+    renderer.render(scene3d, camera);
+    // Rotate the north arrow to where map north points on screen.
+    northA.copy(controls.target).project(camera);
+    northB.copy(controls.target).add(new THREE.Vector3(0, planSize * 0.01, 0)).project(camera);
+    const angle = Math.atan2(northB.x - northA.x, (northB.y - northA.y) / camera.aspect);
+    north.setAttribute('transform', `rotate(${THREE.MathUtils.radToDeg(angle)})`);
+  }
+  function requestRender() {
+    if (!frameQueued) { frameQueued = true; requestAnimationFrame(render); }
+  }
+  controls.addEventListener('change', requestRender);
+  window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    requestRender();
+  });
+
+  // ---- panel controls
+  $('title').textContent = data.title || '3D network';
+  document.title = data.title ? `3D: ${data.title}` : '3D Network View';
+  const statsParts = [
+    `${data.pipes.id.length.toLocaleString()} pipes`,
+    `${data.pits.id.length.toLocaleString()} pits`,
+  ];
+  if (ground) statsParts.push(`ground ${Math.max(data.ground.dx, data.ground.dy).toFixed(1)} m grid`);
+  let statsText = statsParts.join(', ');
+  if (data.skipped) statsText += `. ${data.skipped} pipe(s) not drawn (no invert).`;
+  $('stats').textContent = statsText;
+
+  $('exag').addEventListener('input', (event) => {
+    const k = Number(event.target.value);
+    const ratio = k / world.scale.z;
+    world.scale.z = k;
+    world.updateMatrixWorld(true);
+    controls.target.z *= ratio;
+    camera.position.z *= ratio;
+    controls.update();
+    $('exag-value').textContent = `${k}×`;
+    requestRender();
+  });
+  $('opacity').addEventListener('input', (event) => {
+    $('opacity-value').textContent = `${event.target.value}%`;
+    if (ground) setGroundOpacity(ground, Number(event.target.value));
+    requestRender();
+  });
+  $('show-ground').addEventListener('change', () => {
+    if (ground) setGroundOpacity(ground, Number($('opacity').value));
+    requestRender();
+  });
+  $('show-pits').addEventListener('change', (event) => {
+    pits.mesh.visible = event.target.checked;
+    requestRender();
+  });
+  $('reset').addEventListener('click', () => { resetView(); requestRender(); });
+  window.addEventListener('keydown', (event) => {
+    if (event.key === 'Home') { resetView(); requestRender(); }
+    if (event.key === 'Escape') { clearSelection(); requestRender(); }
+  });
+  if (ground) {
+    setGroundOpacity(ground, Number($('opacity').value));
+  } else {
+    for (const id of ['opacity', 'show-ground']) $(id).disabled = true;
+    $('opacity-value').textContent = 'no DEM';
+  }
+
+  const legend = [
+    ['Circular pipe', COLORS.pipe, ''],
+    ['Box culvert', COLORS.box, ''],
+    ['Open pit', COLORS.openPit, 'pit'],
+    ['Junction pit', COLORS.junctionPit, 'pit'],
+    ['Selected', COLORS.selected, ''],
+  ];
+  if (data.pipes.sized.includes(0)) legend.splice(2, 0, ['No size (drawn 0.15 m)', COLORS.noSize, '']);
+  $('legend').innerHTML = legend.map(([label, hex, kind]) =>
+    `<div><span class="swatch ${kind}" style="background:#${hex.toString(16).padStart(6, '0')}"></span>${label}</div>`
+  ).join('');
+
+  // ---- picking
+  let selected = null;  // { kind: 'pipe' | 'pit', index }
+  let pickRequest = 0;
+  const raycaster = new THREE.Raycaster();
+  const pointer = new THREE.Vector2();
+  let down = null;
+
+  function clearSelection() {
+    if (selected) {
+      (selected.kind === 'pipe' ? pipes : pits).highlight(selected.index, false);
+      selected = null;
+    }
+    $('info').style.display = 'none';
+  }
+
+  function select(kind, index) {
+    clearSelection();
+    selected = { kind, index };
+    (kind === 'pipe' ? pipes : pits).highlight(index, true);
+    $('info-title').textContent = (kind === 'pipe' ? data.pipes.id : data.pits.id)[index];
+    $('info-rows').innerHTML = '';
+    $('info-status').textContent = 'Finding it on the QGIS map…';
+    $('info').style.display = 'block';
+    showInQgis(kind, index);
+  }
+
+  async function showInQgis(kind, index) {
+    const request = ++pickRequest;
+    let reply;
+    try {
+      const response = await fetch(`pick?scene=${data.sceneId}&kind=${kind}&i=${index}`, { cache: 'no-store' });
+      reply = await response.json();
+    } catch (error) {
+      reply = { ok: false, message: 'Could not reach QGIS. Is QGIS still open with the plugin loaded?' };
+    }
+    if (request !== pickRequest) return;  // a newer click has taken over
+    const rows = $('info-rows');
+    rows.innerHTML = '';
+    for (const [label, value] of reply.rows || []) {
+      const tr = rows.insertRow();
+      tr.insertCell().textContent = label;
+      tr.insertCell().textContent = value;
+    }
+    $('info-status').textContent = reply.ok ? 'Shown on the QGIS map.' : (reply.message || 'QGIS could not show it.');
+  }
+
+  renderer.domElement.addEventListener('pointerdown', (event) => {
+    down = { x: event.clientX, y: event.clientY, button: event.button };
+  });
+  renderer.domElement.addEventListener('pointerup', (event) => {
+    if (!down || down.button !== 0 || event.button !== 0) return;
+    const moved = Math.hypot(event.clientX - down.x, event.clientY - down.y);
+    down = null;
+    if (moved > CLICK_SLOP_PX) return;  // that was a pan, not a click
+
+    const rect = renderer.domElement.getBoundingClientRect();
+    pointer.set(((event.clientX - rect.left) / rect.width) * 2 - 1,
+      -((event.clientY - rect.top) / rect.height) * 2 + 1);
+    raycaster.setFromCamera(pointer, camera);
+    const targets = pipes.meshes.filter((mesh) => mesh.count > 0);
+    if (pits.mesh.visible && pits.mesh.count > 0) targets.push(pits.mesh);
+    const hit = raycaster.intersectObjects(targets, false)[0];
+    if (!hit) {
+      clearSelection();
+    } else if (hit.object === pits.mesh) {
+      select('pit', hit.instanceId);
+    } else {
+      select('pipe', pipes.pipeAt(hit.object, hit.instanceId));
+    }
+    requestRender();
+  });
+  $('close-info').addEventListener('click', () => { clearSelection(); requestRender(); });
+
+  // ---- go
+  resetView();
+  for (const id of ['controls', 'help', 'north']) $(id).hidden = false;
+  $('overlay').hidden = true;
+  requestRender();
+  window.__viewer = { camera, controls, scene: scene3d, requestRender };  // for debugging
+}
+
+main();

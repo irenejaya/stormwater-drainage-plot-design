@@ -80,6 +80,19 @@ Two halves, one dock:
     length, surface and invert levels, obverts, fall, grade as % and 1-in-X,
     cover and depth to invert.
 
+**3D view (optional)**
+
+- The **3D** button (top-right toolbar, after Zoom full) opens the plotted
+  network in 3D in your web browser. The long section stays exactly as it is;
+  3D only runs when you ask for it.
+- The 3D drawing happens in the browser, outside QGIS, so it can't slow QGIS
+  down or crash it.
+- Pipes are drawn at their real size along their digitised alignment, box
+  culverts as boxes, with pits and a shaded DEM ground surface you can make
+  see-through.
+- Click a pipe or pit in 3D and QGIS highlights and zooms to it on the map, the
+  same as clicking it in the long section.
+
 ---
 
 ## Requirements
@@ -87,6 +100,9 @@ Two halves, one dock:
 - QGIS 3.40+ (Qt5 or Qt6).
 - Nothing else to install. The chart is drawn natively with Qt, so there is no
   web view, no extra Python package and no internet access needed.
+- The optional 3D view opens in your default web browser and needs a current
+  Chrome, Edge or Firefox. Its 3D library (three.js) is bundled with the plugin,
+  so it works offline too.
 
 ## Installation
 
@@ -205,6 +221,57 @@ Click the export button beside **Run Plot**, choose a filename, and both CSVs
 are written side by side. In Excel, select a chainage/level column pair and
 insert a scatter chart with straight lines.
 
+### 3D view
+
+1. Run a plot as usual (or have a design showing in the Plot tab).
+2. Click the **3D** button in the top-right toolbar, after **Zoom full**.
+3. QGIS builds the scene in the background. Its progress shows in the task bar
+   at the bottom of the QGIS window, and you can keep working meanwhile. When
+   it's ready, the 3D view opens in a new tab of your default web browser.
+4. Move around with the mouse:
+   - Left-drag to pan.
+   - Right-drag to rotate.
+   - Scroll to zoom in or out towards the cursor.
+   - **Reset view** or the `Home` key to go back to the starting view.
+5. Click a pipe or pit. It turns orange, its attributes show in a panel on the
+   right, and QGIS highlights and zooms to it on the map. Place the browser and
+   QGIS side by side (or on two monitors) to see both at once. Click empty space
+   or press `Esc` to clear it.
+6. Use the panel on the left to change the **Vertical exaggeration** (1× to
+   10×), the **Ground opacity**, or to hide the ground or the pits.
+
+What it shows:
+
+- The network the plot traced: the whole upstream network in *Trace upstream*
+  mode, or the selected chain in *Plot selected pipes only* mode. In design mode
+  it shows the design alignment.
+- **Pipes** at their real width and height, following the digitised
+  alignment, with the centre line graded from US to DS invert. Box culverts
+  (`R`/`B`) are boxes; everything else is round. A pipe with no size is drawn
+  0.15 m wide in light grey. Multi-barrel pipes are drawn as one barrel; the
+  barrel count is in the info panel.
+- **Pits** from their bottom to their top level, by the same rules as the long
+  section. TUFLOW pits have no plan size, so every pit is drawn 1.0 m wide. Open
+  pits are dark, junction pits light grey.
+- **Ground** from the Ground (DEM) layer, covering the network plus 25 m. The
+  DEM is read once and resampled so the ground mesh stays under about 300,000
+  points (never finer than the DEM itself), which keeps it smooth on laptop
+  graphics. DEM nodata is left as a hole.
+
+`-99999` inverts in 3D: each pipe is drawn once, so a `-99999` run is
+interpolated along one chain. Downstream it follows the pipe leaving each node.
+Upstream it takes an incoming pipe with a real invert, or the first one if none
+has. Pipes that still have no invert are not drawn, and a warning lists them.
+
+Running a new plot and clicking **3D** again opens a fresh tab. Clicking in an
+older tab then tells you it's out of date; reload that tab to see the new scene.
+
+How it connects: the plugin runs a small web server inside QGIS that only your
+own computer can reach (127.0.0.1, a random port, and a random key in the
+address). It hands the scene to the browser and receives your clicks. Nothing
+leaves your computer. The server stops when you close the plugin panel, so an
+open 3D tab can no longer reach QGIS after that.
+
 ---
 
 ## Notes and limitations
@@ -219,7 +286,13 @@ insert a scatter chart with straight lines.
 - Hydraulic grade line, pipe capacity and velocity are not calculated yet.
 - The design layer is a memory layer. Export it or save it to a real format
   before closing the project.
+- The 3D view does not yet follow clicks the other way: clicking a pipe in the
+  long section or on the map doesn't highlight it in 3D.
 
 ## Licence
 
 GPL-2.0-or-later, matching QGIS.
+
+The 3D view bundles [three.js](https://threejs.org) 0.186.1 (MIT licence) in
+`viewer/lib/three`, unmodified from its npm package; its licence is in
+`viewer/lib/three/LICENSE`.

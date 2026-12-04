@@ -27,14 +27,16 @@ def collect_upstream_network(graph, start_record):
     cap) - this is the flat set flowtrace selects on the map: the whole
     upstream network in one go, regardless of how many tributaries it has.
     """
-    collected = {start_record.fid: start_record}
+    # fid is only unique WITHIN a layer, so key on (layer id, fid) across layers.
+    collected = {(start_record.layer.id(), start_record.fid): start_record}
     visited_nodes = {start_record.start_node}
     queue = deque([start_record.start_node])
     while queue:
         node_id = queue.popleft()
         for pipe in graph.incoming.get(node_id, []):
-            if pipe.fid not in collected:
-                collected[pipe.fid] = pipe
+            key = (pipe.layer.id(), pipe.fid)
+            if key not in collected:
+                collected[key] = pipe
             if pipe.start_node not in visited_nodes:
                 visited_nodes.add(pipe.start_node)
                 queue.append(pipe.start_node)
