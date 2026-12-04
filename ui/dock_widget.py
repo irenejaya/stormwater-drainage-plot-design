@@ -182,19 +182,27 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
             self._on_refresh,
             fallback_text="Refresh",
         ))
-        corner_layout.addWidget(self._icon_button(
+        zoom_full = self._icon_button(
             "mActionZoomFullExtent.svg",
             "Zoom full (fit the whole profile)",
             lambda: self._plot_view.zoom_full(),
             fallback_text="Zoom full",
-        ))
-        corner_layout.addWidget(self._icon_button(
-            "mActionNew3DMap.svg",
+        )
+        corner_layout.addWidget(zoom_full)
+        # The word "3D" says what this button does more plainly than any
+        # theme icon. Sized like the icon buttons so the row stays even.
+        open_3d = self._icon_button(
+            None,
             "Open the plotted network in 3D, in your web browser. Click a pipe "
             "or pit there to find it on the map.",
             self._on_open_3d,
             fallback_text="3D",
-        ))
+        )
+        font = open_3d.font()
+        font.setBold(True)
+        open_3d.setFont(font)
+        open_3d.setMinimumSize(zoom_full.sizeHint())
+        corner_layout.addWidget(open_3d)
         divider = QFrame()
         divider.setFrameShape(QFrame.Shape.VLine)
         divider.setFrameShadow(QFrame.Shadow.Sunken)
@@ -531,10 +539,10 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
     @staticmethod
     def _icon_button(icon_name, tooltip, slot, fallback_text=""):
         """Flat QGIS-themed tool button, falling back to text if the icon is
-        missing from the active theme."""
+        missing from the active theme. ``icon_name=None`` makes a text button."""
         button = QToolButton()
-        icon = QgsApplication.getThemeIcon(icon_name)
-        if icon.isNull():
+        icon = QgsApplication.getThemeIcon(icon_name) if icon_name else None
+        if icon is None or icon.isNull():
             button.setText(fallback_text or tooltip)
         else:
             button.setIcon(icon)
