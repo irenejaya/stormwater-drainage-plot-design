@@ -22,8 +22,10 @@ from qgis.gui import (
     QgsMapLayerComboBox,
     QgsVertexMarker,
 )
-from qgis.PyQt.QtCore import QEvent, QObject, Qt, QSize, QTimer, QUrl
-from qgis.PyQt.QtGui import QColor, QDesktopServices
+from qgis.PyQt.QtCore import QEvent, QObject, QPointF, Qt, QSize, QTimer, QUrl
+from qgis.PyQt.QtGui import (
+    QColor, QDesktopServices, QFont, QFontMetricsF, QIcon, QPainter, QPalette, QPixmap,
+)
 from qgis.PyQt.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -182,26 +184,23 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
             self._on_refresh,
             fallback_text="Refresh",
         ))
-        zoom_full = self._icon_button(
+        corner_layout.addWidget(self._icon_button(
             "mActionZoomFullExtent.svg",
             "Zoom full (fit the whole profile)",
             lambda: self._plot_view.zoom_full(),
             fallback_text="Zoom full",
-        )
-        corner_layout.addWidget(zoom_full)
+        ))
         # The word "3D" says what this button does more plainly than any
-        # theme icon. Sized like the icon buttons so the row stays even.
+        # theme icon. It is drawn as an icon so it lines up with the rest,
+        # a little wider than them so the letters can be as tall as possible.
         open_3d = self._icon_button(
-            None,
+            self._text_icon("3D", self, QSize(26, 20)),
             "Open the plotted network in 3D, in your web browser. Click a pipe "
             "or pit there to find it on the map.",
             self._on_open_3d,
             fallback_text="3D",
         )
-        font = open_3d.font()
-        font.setBold(True)
-        open_3d.setFont(font)
-        open_3d.setMinimumSize(zoom_full.sizeHint())
+        open_3d.setIconSize(QSize(26, 20))
         corner_layout.addWidget(open_3d)
         divider = QFrame()
         divider.setFrameShape(QFrame.Shape.VLine)
@@ -539,10 +538,11 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
     @staticmethod
     def _icon_button(icon_name, tooltip, slot, fallback_text=""):
         """Flat QGIS-themed tool button, falling back to text if the icon is
-        missing from the active theme. ``icon_name=None`` makes a text button."""
+        missing from the active theme. ``icon_name`` is a theme icon name or
+        a ready-made QIcon."""
         button = QToolButton()
-        icon = QgsApplication.getThemeIcon(icon_name) if icon_name else None
-        if icon is None or icon.isNull():
+        icon = QgsApplication.getThemeIcon(icon_name) if isinstance(icon_name, str) else icon_name
+        if icon.isNull():
             button.setText(fallback_text or tooltip)
         else:
             button.setIcon(icon)
@@ -551,6 +551,36 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
         button.setAutoRaise(True)
         button.clicked.connect(slot)
         return button
+
+    @staticmethod
+    def _text_icon(text, widget, size):
+        """``text`` in bold as an icon of ``size`` (a QSize), centred on the
+        letters themselves rather than the font's line height, so it sits
+        level with the theme icons beside it. Drawn in the theme's button
+        text colour, so it suits dark themes too."""
+        font = QFont(widget.font())
+        font.setBold(True)
+        width, height = size.width(), size.height()
+        font.setPixelSize(height)
+        ink = QFontMetricsF(font).tightBoundingRect(text)
+        while font.pixelSize() > 6 and (ink.width() > width - 2 or ink.height() > height - 6):
+            font.setPixelSize(font.pixelSize() - 1)
+            ink = QFontMetricsF(font).tightBoundingRect(text)
+        color = widget.palette().color(QPalette.ColorRole.ButtonText)
+        icon = QIcon()
+        for ratio in (1.0, 2.0):  # crisp on standard and high-DPI screens
+            pixmap = QPixmap(round(width * ratio), round(height * ratio))
+            pixmap.setDevicePixelRatio(ratio)
+            pixmap.fill(Qt.GlobalColor.transparent)
+            painter = QPainter(pixmap)
+            painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+            painter.setFont(font)
+            painter.setPen(color)
+            painter.drawText(QPointF((width - ink.width()) / 2 - ink.left(),
+                                     (height - ink.height()) / 2 - ink.top()), text)
+            painter.end()
+            icon.addPixmap(pixmap)
+        return icon
 
     def _validate_pipe_layer(self, layer):
         existing = self._pipe_layers.layers()
