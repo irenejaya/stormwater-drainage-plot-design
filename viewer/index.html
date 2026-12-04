@@ -25,7 +25,10 @@
     position: fixed; background: var(--panel); border: 1px solid var(--line);
     border-radius: 8px; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12); padding: 10px 12px;
   }
-  #controls { top: 12px; left: 12px; width: 240px; }
+  #controls {
+    top: 12px; left: 12px; width: 240px;
+    max-height: calc(100vh - 80px); overflow-y: auto; box-sizing: border-box;
+  }
   #controls h1 { font-size: 14px; margin: 0 0 2px; }
   #stats { color: var(--muted); margin-bottom: 8px; }
   #controls label { display: block; margin: 6px 0 2px; }
@@ -89,6 +92,10 @@
   <div id="stats"></div>
   <label for="exag"><span class="row"><span>Vertical exaggeration</span><span id="exag-value">8×</span></span></label>
   <input autocomplete="off" id="exag" type="range" min="1" max="10" step="0.5" value="8">
+  <label for="pipe-size"><span class="row"><span>Pipe size</span><span id="pipe-size-value">8×</span></span></label>
+  <input autocomplete="off" id="pipe-size" type="range" min="1" max="10" step="0.5" value="8">
+  <label for="pit-size"><span class="row"><span>Pit size</span><span id="pit-size-value">4×</span></span></label>
+  <input autocomplete="off" id="pit-size" type="range" min="1" max="10" step="0.5" value="4">
   <label for="opacity"><span class="row"><span>Ground opacity</span><span id="opacity-value">60%</span></span></label>
   <input autocomplete="off" id="opacity" type="range" min="0" max="100" step="5" value="60">
   <div class="checks">

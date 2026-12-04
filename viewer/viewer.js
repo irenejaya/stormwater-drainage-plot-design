@@ -49,12 +49,14 @@ async function loadScene() {
 
 // ------------------------------------------------------------------ pipes
 // Each segment becomes one instance of a unit cylinder (circular pipes) or a
-// unit box (box culverts), stretched along the segment. ``layout(k)`` places
-// them for vertical exaggeration k. The whole cross-section grows by k with
-// the levels, so a round pipe stays round and its invert, obvert and cover
-// line up with the stretched ground and pits. The box keeps its height axis as
-// close to vertical as the segment allows. A rounded joint fills the notch a
-// bend inside a pipe would otherwise leave on the outside of the corner.
+// unit box (box culverts), stretched along the segment. ``layout(k, scale)``
+// places them for vertical exaggeration k, with the whole cross-section grown
+// by ``scale`` in every direction, so a round pipe stays round. The pipe's
+// bottom stays on its stretched invert, where the pit floor is; with
+// scale == k its top lands on the stretched obvert too. The box keeps its
+// height axis as close to vertical as the segment allows. A rounded joint
+// fills the notch a bend inside a pipe would otherwise leave on the outside
+// of the corner.
 const BEND_JOINT_MIN_DEG = 3;
 
 function buildPipes(data) {
@@ -136,11 +138,13 @@ function buildPipes(data) {
   const side = new THREE.Vector3();
   const matrix = new THREE.Matrix4();
 
-  function layout(k) {
+  function layout(k, scale) {
     for (let s = 0; s < segCount; s++) {
       const p = segPipe[s];
-      a.set(xyz[s * 6], xyz[s * 6 + 1], xyz[s * 6 + 2] * k);
-      b.set(xyz[s * 6 + 3], xyz[s * 6 + 4], xyz[s * 6 + 5] * k);
+      // The segment ends are on the pipe's centre line (invert + height / 2).
+      const lift = (scale - k) * pipes.size[p * 2 + 1] / 2;
+      a.set(xyz[s * 6], xyz[s * 6 + 1], xyz[s * 6 + 2] * k + lift);
+      b.set(xyz[s * 6 + 3], xyz[s * 6 + 4], xyz[s * 6 + 5] * k + lift);
       along.subVectors(b, a);
       const length = along.length();
       along.divideScalar(length);
@@ -148,17 +152,18 @@ function buildPipes(data) {
       if (up.lengthSq() < 1e-8) up.set(1, 0, 0).addScaledVector(along, -along.x);
       up.normalize();
       side.crossVectors(along, up);
-      matrix.makeBasis(side.multiplyScalar(pipes.size[p * 2] * k), along.multiplyScalar(length),
-        up.multiplyScalar(pipes.size[p * 2 + 1] * k));
+      matrix.makeBasis(side.multiplyScalar(pipes.size[p * 2] * scale), along.multiplyScalar(length),
+        up.multiplyScalar(pipes.size[p * 2 + 1] * scale));
       matrix.setPosition(a.add(b).multiplyScalar(0.5));
       meshes[segMesh[s]].setMatrixAt(segInstance[s], matrix);
     }
     for (let j = 0; j < jointSeg.length; j++) {
       const s = jointSeg[j];
       const p = segPipe[s];
-      const width = pipes.size[p * 2] * k;
-      matrix.makeScale(width, width, pipes.size[p * 2 + 1] * k);
-      matrix.setPosition(xyz[s * 6 + 3], xyz[s * 6 + 4], xyz[s * 6 + 5] * k);
+      const width = pipes.size[p * 2] * scale;
+      const height = pipes.size[p * 2 + 1];
+      matrix.makeScale(width, width, height * scale);
+      matrix.setPosition(xyz[s * 6 + 3], xyz[s * 6 + 4], xyz[s * 6 + 5] * k + (scale - k) * height / 2);
       joints.setMatrixAt(j, matrix);
     }
     for (const mesh of meshes) {
@@ -194,9 +199,11 @@ function pipeColor(pipes, p) {
 
 // ------------------------------------------------------------------- pits
 // Open pits (Q, C, R, ...) are square, turned to line up with their pipe;
-// junction pits (Type NULL, blank or node) are round. Each is drawn wide
-// enough for the pipes meeting it. ``layout(k)`` grows the plan size by the
-// vertical exaggeration k too, the same as the pipes.
+// junction pits (Type NULL, blank or node) are round. ``layout(k, scale,
+// pipeScale)`` runs a pit from its bottom to its top level stretched by the
+// vertical exaggeration k, and makes it ``scale`` times its nominal plan size,
+// but never narrower than the widest pipe meeting it as that pipe is drawn.
+const PIT_WIDER_THAN_PIPE = 1.1;
 function buildPits(data) {
   const pits = data.pits;
   const count = pits.id.length;
@@ -228,11 +235,12 @@ function buildPits(data) {
   for (const mesh of meshes) if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
 
   const matrix = new THREE.Matrix4();
-  function layout(k) {
+  function layout(k, scale, pipeScale) {
     for (let i = 0; i < count; i++) {
       const [x, y, bottom, top] = pits.xyz.slice(i * 4, i * 4 + 4);
       const height = Math.max(top - bottom, 0.05) * k;
-      const size = (pits.size ? pits.size[i] : data.pitDiameter) * k;
+      const pipeWidth = pits.pipeWidth ? pits.pipeWidth[i] : 0;
+      const size = Math.max(data.pitDiameter * scale, PIT_WIDER_THAN_PIPE * pipeWidth * pipeScale);
       const heading = pits.heading ? pits.heading[i] : 0;
       const c = Math.cos(heading) * size;
       const s = Math.sin(heading) * size;
@@ -373,8 +381,8 @@ async function main() {
 
   const scene3d = new THREE.Scene();
   // The ground is stretched by world.scale.z, the vertical exaggeration.
-  // Pipes and pits sit outside it and lay themselves out for it, so they grow
-  // evenly and stay round instead of being squashed.
+  // Pipes and pits sit outside it and lay themselves out for it, with their
+  // own size sliders, so they stay round instead of being squashed.
   const world = new THREE.Group();
   world.scale.z = Number($('exag').value);
   $('exag-value').textContent = `${world.scale.z}×`;
@@ -388,8 +396,12 @@ async function main() {
   for (const mesh of pipes.meshes) scene3d.add(mesh);
   const pits = buildPits(data);
   for (const mesh of pits.meshes) scene3d.add(mesh);
-  pipes.layout(world.scale.z);
-  pits.layout(world.scale.z);
+  const sizes = { pipe: Number($('pipe-size').value), pit: Number($('pit-size').value) };
+  function layoutNetwork() {
+    pipes.layout(world.scale.z, sizes.pipe);
+    pits.layout(world.scale.z, sizes.pit, sizes.pipe);
+  }
+  layoutNetwork();
   let layoutPending = false;  // lay out again before the next frame
   const ground = data.ground && heights ? buildGround(data.ground, heights, data.origin[2]) : null;
   if (ground) world.add(ground.mesh);
@@ -469,8 +481,7 @@ async function main() {
     frameQueued = false;
     if (layoutPending) {
       layoutPending = false;
-      pipes.layout(world.scale.z);
-      pits.layout(world.scale.z);
+      layoutNetwork();
     }
     renderer.render(scene3d, camera);
     // Rotate the north arrow to where map north points on screen.
@@ -515,6 +526,15 @@ async function main() {
     $('exag-value').textContent = `${k}×`;
     requestRender();
   });
+  for (const kind of ['pipe', 'pit']) {
+    $(`${kind}-size`).addEventListener('input', (event) => {
+      sizes[kind] = Number(event.target.value);
+      $(`${kind}-size-value`).textContent = `${sizes[kind]}×`;
+      layoutPending = true;
+      requestRender();
+    });
+    $(`${kind}-size-value`).textContent = `${sizes[kind]}×`;
+  }
   $('opacity').addEventListener('input', (event) => {
     $('opacity-value').textContent = `${event.target.value}%`;
     if (ground) setGroundOpacity(ground, Number(event.target.value));

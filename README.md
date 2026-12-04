@@ -243,35 +243,45 @@ insert a scatter chart with straight lines.
    right, and QGIS highlights and zooms to it on the map. Place the browser and
    QGIS side by side (or on two monitors) to see both at once. Click empty space
    or press `Esc` to clear it.
-6. Use the panel on the left to change the **Vertical exaggeration** (1× to
-   10×, opens at 8×), the **Ground opacity**, or to hide the ground or the
-   pits.
+6. Use the panel on the left to change the **Vertical exaggeration**, the
+   **Pipe size**, the **Pit size** (each 1× to 10×), the **Ground opacity**,
+   or to hide the ground or the pits.
 
-How vertical exaggeration works: it stretches every level (inverts, obverts,
-pit tops and bottoms, the ground), and pipes and pits grow by the same amount
-in every direction, not just upwards. So a round pipe stays round, and its
-invert, obvert and cover still line up exactly with the stretched ground and
-pits. The cost is that pipes and pits look bigger in plan than they are: at
-8×, a 0.9 m pipe is drawn 7.2 m across and a 1.0 m pit 8 m across. At 1×
-everything is drawn at its real size.
+How the three size sliders work together:
+
+- **Vertical exaggeration** (opens at 8×) stretches every level: inverts,
+  obverts, pit tops and bottoms, and the ground. It doesn't squash or stretch
+  the pipes themselves.
+- **Pipe size** (opens at 8×) grows each pipe by the same amount in every
+  direction, so a round pipe always stays round. The pipe's bottom stays on
+  its stretched invert, where the pit floor is. When Pipe size equals
+  Vertical exaggeration, the pipe's top also lands exactly on its stretched
+  obvert, so the cover to the ground is true to scale. Lower it for thinner
+  pipes, which then sit on their inverts with more cover above them. At 8×, a
+  0.9 m pipe is drawn 7.2 m across.
+- **Pit size** (opens at 4×) grows pits in plan only; their height always
+  runs from their stretched bottom to their stretched top level. A pit is
+  never drawn narrower than the pipes going into it, so a pit on a large pipe
+  stays a little wider than that pipe whatever this slider says.
+
+At 1× on all three, everything is drawn at its real size.
 
 What it shows:
 
 - The network the plot traced: the whole upstream network in *Trace upstream*
   mode, or the selected chain in *Plot selected pipes only* mode. In design mode
   it shows the design alignment.
-- **Pipes** at their real width and height (times the vertical
-  exaggeration), following the digitised alignment, with the centre line
-  graded from US to DS invert. Box culverts (`R`/`B`) are boxes; everything
+- **Pipes** at their real width and height (times the Pipe size slider),
+  following the digitised alignment, graded from US to DS invert. Box culverts (`R`/`B`) are boxes; everything
   else is round. Bends inside a pipe get a rounded joint so there is no notch
   at the corner. A pipe with no size is taken as 0.15 m and drawn in light
   grey. Multi-barrel pipes are drawn as one barrel; the barrel count is in the
   info panel.
 - **Pits** from their bottom to their top level, by the same rules as the long
-  section. TUFLOW pits have no plan size, so a pit is drawn at least 1.0 m
-  wide, and 10% wider than the widest pipe meeting it so the pipe fits inside
-  (a 3.0 m wide culvert gets a 3.3 m pit). An open pit over a gap in the DEM
-  stands up to the highest pipe obvert there.
+  section. TUFLOW pits have no plan size, so a pit is taken as 1.0 m wide
+  (times the Pit size slider), but drawn at least 10% wider than the widest
+  pipe meeting it as that pipe is drawn, so the pipe fits inside. An open pit
+  over a gap in the DEM stands up to the highest pipe obvert there.
   Open pits (`Q`, `C`, `R` and any other type) are purple squares, turned to
   line up with their pipe. Junction pits (Type `NULL`, blank or `node`) are
   yellow and round.

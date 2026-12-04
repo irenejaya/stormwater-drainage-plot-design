@@ -38,7 +38,8 @@ changelog=
         * Pipes drawn round along the digitised alignment (box culverts as boxes), pits from bottom to top by the long-section rules (open pits as purple squares lined up with their pipe, junction pits as yellow rounds), and the DEM as a shaded ground surface with an opacity slider and vertical exaggeration (opens at 8x)
         * Zoom to full extent button, Home key or double-click on empty space fits the network on screen at the current viewing angle; panning stops about one network width away so the view can't get lost
         * An open pit over a DEM gap stands up to the highest pipe obvert instead of dropping to its US_Invert offset
-        * Vertical exaggeration grows pipes and pits evenly in every direction, so pipes stay round and their inverts, obverts and cover still line up with the stretched ground; bends inside a pipe get a rounded joint, and each pit is drawn 10% wider than the widest pipe meeting it (at least 1.0 m)
+        * Pipes stay round at any vertical exaggeration: Pipe size and Pit size sliders (1x to 10x, opening at 8x and 4x) set how big pipes and pits are drawn, separately from the vertical exaggeration; a pipe sits on its invert, and with Pipe size equal to the vertical exaggeration its obvert and cover line up exactly too
+        * Bends inside a pipe get a rounded joint, and a pit is never drawn narrower than the pipes going into it
         * Click a pipe or pit in 3D to highlight and zoom to it on the QGIS map, with its attributes shown in the viewer
         * The scene is built in a background task and drawn by the browser, so QGIS stays responsive; the ground mesh is capped at about 300,000 points so it stays smooth on laptop graphics
         * Served from a local-only server (127.0.0.1 with a random key in the address) that stops when the panel closes; three.js 0.186.1 is bundled, so no internet is needed
