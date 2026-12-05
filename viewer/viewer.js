@@ -4,7 +4,8 @@
 // ground.bin (float32 heights). Coordinates are relative to scene.origin, with
 // z up. Pipes and pits are drawn as instanced meshes (one draw call per kind),
 // so tens of thousands of them stay smooth. Clicking one calls pick?... and
-// the plugin highlights and zooms to that feature on the QGIS map.
+// the plugin highlights and zooms to that feature on the QGIS map. Ticking Map
+// asks QGIS to draw its map (map?...) and lays that image on the ground.
 
 import * as THREE from 'three';
 import { MapControls } from 'three/addons/controls/MapControls.js';
@@ -22,6 +23,10 @@ const COLORS = {
   groundHigh: 0xcbb08a,
 };
 const CLICK_SLOP_PX = 4;
+const MAP_POLL_MS = 500;  // how often to ask whether QGIS has finished drawing the map
+// The map stays lit, so slopes still show, but a little dimmed: the lights
+// add up to slightly more than white on flat ground.
+const MAP_TINT = 0.9;
 
 const $ = (id) => document.getElementById(id);
 
@@ -277,10 +282,15 @@ function pitColor(pits, i) {
 }
 
 // ----------------------------------------------------------------- ground
+// ``grid.map`` is where the QGIS map image lies, [west, south, east, north].
+// Its uv runs from the north-west corner, like the image's rows, so the image
+// needs no flipping.
 function buildGround(grid, heights, originZ) {
   const { nx, ny, dx, dy, x0, y0 } = grid;
   const positions = new Float32Array(nx * ny * 3);
   const colors = new Float32Array(nx * ny * 3);
+  const uvs = grid.map ? new Float32Array(nx * ny * 2) : null;
+  const [west, south, east, north] = grid.map || [0, 0, 1, 1];
 
   let low = Infinity;
   let high = -Infinity;
@@ -298,9 +308,15 @@ function buildGround(grid, heights, originZ) {
       const i = r * nx + c;
       const h = heights[i];
       const valid = Number.isFinite(h);
-      positions[i * 3] = x0 + c * dx;
-      positions[i * 3 + 1] = y0 - r * dy;
+      const x = x0 + c * dx;
+      const y = y0 - r * dy;
+      positions[i * 3] = x;
+      positions[i * 3 + 1] = y;
       positions[i * 3 + 2] = valid ? h - originZ : 0;
+      if (uvs) {
+        uvs[i * 2] = (x - west) / (east - west);
+        uvs[i * 2 + 1] = (north - y) / (north - south);
+      }
       color.lerpColors(lowColor, highColor, valid ? (h - low) / span : 0);
       color.toArray(colors, i * 3);
     }
@@ -324,6 +340,7 @@ function buildGround(grid, heights, originZ) {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  if (uvs) geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   geometry.setIndex(new THREE.BufferAttribute(new Uint32Array(index), 1));
   geometry.computeVertexNormals();
 
@@ -342,6 +359,15 @@ function setGroundOpacity(ground, percent) {
   material.depthWrite = !transparent;
   material.opacity = opacity;
   ground.mesh.visible = $('show-ground').checked && opacity > 0;
+}
+
+// The QGIS map in place of the height colours, or back to them with null.
+function setGroundMap(ground, texture) {
+  const material = ground.mesh.material;
+  material.map = texture;
+  material.vertexColors = !texture;
+  material.color.setScalar(texture ? MAP_TINT : 1);
+  material.needsUpdate = true;
 }
 
 // ------------------------------------------------------------------- main
@@ -561,9 +587,88 @@ async function main() {
   if (ground) {
     setGroundOpacity(ground, Number($('opacity').value));
   } else {
-    for (const id of ['opacity', 'show-ground']) $(id).disabled = true;
+    for (const id of ['opacity', 'show-ground', 'show-map']) $(id).disabled = true;
     $('opacity-value').textContent = 'no DEM';
   }
+
+  // ---- the QGIS map on the ground
+  // Each tick has QGIS draw the map afresh, so it shows what the QGIS map
+  // shows now; the last one stays up meanwhile.
+  let mapTexture = null;
+  let mapRequest = 0;
+  const wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+  async function fetchMapImage(request) {
+    let url = `map?scene=${data.sceneId}&draw=1`;
+    for (;;) {
+      let response;
+      try {
+        response = await fetch(url, { cache: 'no-store' });
+      } catch (error) {
+        throw new Error('Could not reach QGIS. Is QGIS still open with the plugin loaded?');
+      }
+      if (request !== mapRequest) return null;
+      if (response.status === 202) {
+        url = `map?scene=${data.sceneId}`;
+        await wait(MAP_POLL_MS);
+        if (request !== mapRequest) return null;
+        continue;
+      }
+      if (!response.ok) {
+        const reply = await response.json().catch(() => ({}));
+        throw new Error(reply.message || `QGIS could not draw the map (HTTP ${response.status}).`);
+      }
+      return createImageBitmap(await response.blob());
+    }
+  }
+
+  async function showMap() {
+    const request = ++mapRequest;
+    if (mapTexture) setGroundMap(ground, mapTexture);
+    $('map-status').textContent = 'QGIS is drawing the map…';
+    let bitmap;
+    try {
+      bitmap = await fetchMapImage(request);
+    } catch (error) {
+      if (request !== mapRequest) return;
+      $('map-status').textContent = error.message;
+      $('show-map').checked = false;
+      setGroundMap(ground, null);
+      requestRender();
+      return;
+    }
+    if (!bitmap) return;
+    if (request !== mapRequest) { bitmap.close(); return; }
+    const texture = new THREE.Texture(bitmap);
+    texture.flipY = false;
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.anisotropy = renderer.capabilities.getMaxAnisotropy();  // sharp at low angles
+    texture.needsUpdate = true;
+    if (mapTexture) {
+      mapTexture.dispose();
+      mapTexture.image.close();
+    }
+    mapTexture = texture;
+    setGroundMap(ground, texture);
+    $('map-status').textContent = '';
+    requestRender();
+  }
+
+  $('show-map').addEventListener('change', (event) => {
+    if (event.target.checked) {
+      // The map is laid on the ground, so show the ground.
+      if (!$('show-ground').checked) {
+        $('show-ground').checked = true;
+        setGroundOpacity(ground, Number($('opacity').value));
+      }
+      showMap();
+    } else {
+      mapRequest++;  // stop waiting for one being drawn
+      setGroundMap(ground, null);
+      $('map-status').textContent = '';
+    }
+    requestRender();
+  });
 
   const legend = [
     ['Circular pipe', COLORS.pipe, ''],

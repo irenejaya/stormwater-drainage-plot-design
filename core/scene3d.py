@@ -23,6 +23,8 @@ PIT_TOLERANCE = 0.5          # snap distance from a pit to a pipe node (same as 
 GROUND_MAX_POINTS = 300_000  # caps the ground mesh so laptop graphics stay smooth
 GROUND_BUFFER = 25.0         # metres of ground shown beyond the network
 MAX_WALK = 500               # pipes walked either way when interpolating a -99999 run
+MAP_MAX_PIXELS = 4096        # longest side of the QGIS map image laid on the ground; every laptop GPU takes it
+MAP_MIN_PIXEL = 0.1          # metres per map pixel at the finest, so a small network fetches no more tiles than it needs
 
 
 @dataclass
@@ -43,6 +45,8 @@ class Scene3D:
     ground: bytes = b""  # float32 little-endian heights, row by row from the north edge
     skipped: list = field(default_factory=list)  # ids of pipes not drawn (no invert)
     issues: list = field(default_factory=list)
+    map_extent: tuple = None  # (xmin, ymin, xmax, ymax) to draw the QGIS map over; None without ground
+    map_size: tuple = None    # (width, height) of that map image in pixels
 
 
 def _is_continuous(value):
@@ -277,6 +281,26 @@ def read_ground_grid(dem, bbox, buffer=GROUND_BUFFER, max_points=GROUND_MAX_POIN
     return grid, heights
 
 
+def map_image_layout(grid, max_pixels=MAP_MAX_PIXELS, min_pixel=MAP_MIN_PIXEL):
+    """Return ``(extent, width, height)`` for the QGIS map image laid on the ground.
+
+    ``grid`` is :func:`read_ground_grid`'s layout. The ground mesh runs from the
+    first sample centre to the last, so the image covers that, with square
+    pixels: the extent is widened by under a pixel to fit whole pixels.
+    ``extent`` is ``(xmin, ymin, xmax, ymax)`` in map units.
+    """
+    west, north = grid["x0"], grid["y0"]
+    east = west + (grid["nx"] - 1) * grid["dx"]
+    south = north - (grid["ny"] - 1) * grid["dy"]
+    span_x, span_y = east - west, north - south
+    pixel = max(max(span_x, span_y) / max_pixels, min_pixel)
+    width = max(1, min(max_pixels, math.ceil(span_x / pixel - 1e-9)))
+    height = max(1, min(max_pixels, math.ceil(span_y / pixel - 1e-9)))
+    cx, cy = (west + east) / 2.0, (south + north) / 2.0
+    half_x, half_y = width * pixel / 2.0, height * pixel / 2.0
+    return (cx - half_x, cy - half_y, cx + half_x, cy + half_y), width, height
+
+
 # -------------------------------------------------------------------- scene
 def build_scene(pipes, graph, pit_records, dem=None, title="", progress=None, is_canceled=None):
     """Return a :class:`Scene3D` for ``pipes`` (or ``None`` if cancelled).
@@ -361,12 +385,18 @@ def build_scene(pipes, graph, pit_records, dem=None, title="", progress=None, is
 
     ground = None
     ground_bytes = b""
+    map_extent = map_size = None
     if grid is not None:
+        map_extent, map_width, map_height = map_image_layout(grid)
+        map_size = (map_width, map_height)
         # Heights stay absolute in the binary; the viewer subtracts origin z.
         ground = {
             "nx": grid["nx"], "ny": grid["ny"],
             "dx": round(grid["dx"], 4), "dy": round(grid["dy"], 4),
             "x0": rel(grid["x0"], ox), "y0": rel(grid["y0"], oy),
+            # Where the QGIS map image lies, if the viewer asks for it.
+            "map": [rel(map_extent[0], ox), rel(map_extent[1], oy),
+                    rel(map_extent[2], ox), rel(map_extent[3], oy)],
         }
         ground_bytes = heights.tobytes()
 
@@ -393,4 +423,4 @@ def build_scene(pipes, graph, pit_records, dem=None, title="", progress=None, is
     }
     report(100)
     return Scene3D(pipes=drawn, pits=pits, payload=payload, ground=ground_bytes,
-                   skipped=skipped, issues=issues)
+                   skipped=skipped, issues=issues, map_extent=map_extent, map_size=map_size)

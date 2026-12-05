@@ -14,7 +14,7 @@ about=Dockable long-section plotting and design tool for stormwater drainage net
     <br><br>
     <b>Export</b> — Send the plotted profile to CSV: paired X/Y series (ground, invert, obvert, pits) ready to chart, plus a per-pipe band table with chainage, levels, grade, cover and depth to invert for long-section drafting.
     <br><br>
-    <b>3D view</b>: Open the plotted network in 3D in your web browser, with round pipes, pits and a see-through DEM ground surface. Click a pipe or pit in 3D to highlight and zoom to it on the QGIS map. The 3D drawing runs in the browser, outside QGIS, and the three.js library is bundled so it works offline.
+    <b>3D view</b>: Open the plotted network in 3D in your web browser, with round pipes, pits and a see-through DEM ground surface, optionally with your QGIS map (street map, aerial photo) laid on it. Click a pipe or pit in 3D to highlight and zoom to it on the QGIS map. The 3D drawing runs in the browser, outside QGIS, and the three.js library is bundled so it works offline.
 version=2.1
 author=Irene Jaya
 email=irenejaya1@gmail.com
@@ -41,6 +41,7 @@ changelog=
         * Pipes stay round at any vertical exaggeration: Pipe size and Pit size sliders (1x to 10x, opening at 8x and 4x) set how big pipes and pits are drawn, separately from the vertical exaggeration; a pipe sits on its invert, and with Pipe size equal to the vertical exaggeration its obvert and cover line up exactly too
         * Bends inside a pipe get a rounded joint, and a pit is never drawn narrower than the pipes going into it
         * Click a pipe or pit in 3D to highlight and zoom to it on the QGIS map, with its attributes shown in the viewer
+        * Map tick box in 3D lays the QGIS map on the ground: QGIS draws the layers showing on its canvas (street map, aerial photo, cadastre; not the pipe, pit, design or DEM layers) at up to 4096 pixels across, afresh each time it's ticked
         * The scene is built in a background task and drawn by the browser, so QGIS stays responsive; the ground mesh is capped at about 300,000 points so it stays smooth on laptop graphics
         * Served from a local-only server (127.0.0.1 with a random key in the address) that stops when the panel closes; three.js 0.186.1 is bundled, so no internet is needed
         * Fix: with several pipe layers, the whole upstream network (Highlight only selected path off) could miss pipes whose feature id matched one in another layer

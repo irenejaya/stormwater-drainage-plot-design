@@ -13,6 +13,9 @@ Routes, all under ``/<token>/``:
 * ``scene.json`` and ``ground.bin`` - the current scene, set with :meth:`set_scene`
 * ``pick?scene=N&kind=pipe|pit&i=K`` - a click in the viewer, passed to the
   pick handler, whose dict reply is sent back as JSON
+* ``map?scene=N`` - the QGIS map image to lay on the ground. Drawing it takes
+  a few seconds, so the map handler answers 202 until it is ready and the
+  viewer asks again.
 """
 
 import json
@@ -32,11 +35,13 @@ CONTENT_TYPES = {
     ".css": "text/css; charset=utf-8",
     ".json": "application/json",
     ".bin": "application/octet-stream",
+    ".jpg": "image/jpeg",
     ".svg": "image/svg+xml",
 }
 
-STATUS_TEXT = {200: "OK", 400: "Bad Request", 404: "Not Found", 405: "Method Not Allowed",
-               431: "Request Header Fields Too Large"}
+STATUS_TEXT = {200: "OK", 202: "Accepted", 400: "Bad Request", 404: "Not Found",
+               405: "Method Not Allowed", 409: "Conflict", 431: "Request Header Fields Too Large",
+               500: "Internal Server Error"}
 
 
 class ViewerServer(QObject):
@@ -50,6 +55,7 @@ class ViewerServer(QObject):
         self._scene_json = b""
         self._ground = b""
         self._pick_handler = None
+        self._map_handler = None
 
     # ------------------------------------------------------------ public
     def start(self):
@@ -78,6 +84,11 @@ class ViewerServer(QObject):
         """``handler(query)`` gets the pick query as a dict of strings and
         returns a JSON-able dict for the viewer."""
         self._pick_handler = handler
+
+    def set_map_handler(self, handler):
+        """``handler(query)`` gets the map query as a dict of strings and
+        returns ``(status, body_bytes, content_type)``."""
+        self._map_handler = handler
 
     # ----------------------------------------------------------- sockets
     def _on_new_connection(self):
@@ -148,6 +159,15 @@ class ViewerServer(QObject):
             except Exception as exc:  # noqa: BLE001 - never let a click kill the server
                 reply = {"ok": False, "message": f"QGIS could not show it: {exc}"}
             return 200, json.dumps(reply).encode("utf-8"), CONTENT_TYPES[".json"]
+        if name == "map":
+            query = {key: values[0] for key, values in parse_qs(parts.query).items()}
+            try:
+                if self._map_handler is None:
+                    raise RuntimeError("no map handler")
+                return self._map_handler(query)
+            except Exception as exc:  # noqa: BLE001 - never let the map kill the server
+                reply = {"message": f"QGIS could not draw the map: {exc}"}
+                return 500, json.dumps(reply).encode("utf-8"), CONTENT_TYPES[".json"]
         return self._static(name)
 
     def _static(self, name):

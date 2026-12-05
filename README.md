@@ -90,6 +90,8 @@ Two halves, one dock:
 - Pipes are drawn round (box culverts as boxes) along their digitised
   alignment, with pits and a shaded DEM ground surface you can make
   see-through. They stay round at any vertical exaggeration.
+- Tick **Map** to lay your QGIS map (a street map, aerial photo, cadastre,
+  whatever is showing) on the 3D ground.
 - Click a pipe or pit in 3D and QGIS highlights and zooms to it on the map, the
   same as clicking it in the long section.
 
@@ -102,7 +104,8 @@ Two halves, one dock:
   web view, no extra Python package and no internet access needed.
 - The optional 3D view opens in your default web browser and needs a current
   Chrome, Edge or Firefox. Its 3D library (three.js) is bundled with the plugin,
-  so it works offline too.
+  so it works offline too. Its **Map** option uses your QGIS layers, so online
+  ones such as OpenStreetMap need internet, as they do in QGIS.
 
 ## Installation
 
@@ -245,7 +248,8 @@ insert a scatter chart with straight lines.
    or press `Esc` to clear it.
 6. Use the panel on the left to change the **Vertical exaggeration**, the
    **Pipe size**, the **Pit size** (each 1× to 10×), the **Ground opacity**,
-   or to hide the ground or the pits.
+   to hide the ground or the pits, or to tick **Map** (see
+   [Map on the ground](#map-on-the-ground)).
 
 How the three size sliders work together:
 
@@ -290,6 +294,30 @@ What it shows:
   points (never finer than the DEM itself), which keeps it smooth on laptop
   graphics. DEM nodata is left as a hole.
 
+#### Map on the ground
+
+Tick **Map** in the 3D panel and QGIS draws the layers showing on its map
+canvas over the ground's area, for example an OpenStreetMap or other XYZ
+layer, aerial photos, cadastre or roads. The viewer lays that image on the DEM
+surface in place of the height colours. Hills still show through the shading.
+
+- The pipe, pit, design and Ground (DEM) layers are left out, because the 3D
+  view draws those itself.
+- The image is drawn north up in the pipe layer's CRS, at up to 4096 pixels
+  across and never finer than 0.1 m per pixel. That's about 0.25 m per pixel
+  for a 1 km wide network and 2.5 m for 10 km, so a large network's map is
+  coarser. Labels and line widths come out the size they are on the QGIS map
+  zoomed to the network.
+- Drawing takes a second or a few, longer the first time an online layer
+  fetches its tiles. The panel says *QGIS is drawing the map…* meanwhile.
+- The map is a snapshot. Every tick of **Map** has QGIS draw it again, so
+  after you turn layers on or off in QGIS, untick and tick **Map** to update
+  it. The previous map stays up while the new one is drawn.
+- **Ground opacity** applies to the map too. Raise it to read the map, or
+  lower it to see the pipes underneath.
+- **Map** needs a Ground (DEM) layer and is greyed out without one. If no
+  layer is left to draw, it unticks and says so.
+
 `-99999` inverts in 3D: each pipe is drawn once, so a `-99999` run is
 interpolated along one chain. Downstream it follows the pipe leaving each node.
 Upstream it takes an incoming pipe with a real invert, or the first one if none
@@ -300,9 +328,11 @@ older tab then tells you it's out of date; reload that tab to see the new scene.
 
 How it connects: the plugin runs a small web server inside QGIS that only your
 own computer can reach (127.0.0.1, a random port, and a random key in the
-address). It hands the scene to the browser and receives your clicks. Nothing
-leaves your computer. The server stops when you close the plugin panel, so an
-open 3D tab can no longer reach QGIS after that.
+address). It hands the scene, and the map image when you tick **Map**, to the
+browser and receives your clicks. Nothing leaves your computer, apart from the
+tiles QGIS fetches for online map layers as it does for its own map. The
+server stops when you close the plugin panel, so an open 3D tab can no longer
+reach QGIS after that.
 
 ---
 

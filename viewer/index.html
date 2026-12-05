@@ -36,6 +36,8 @@
   .row { display: flex; justify-content: space-between; align-items: center; }
   .checks { display: flex; gap: 14px; margin-top: 8px; }
   .checks label { display: inline-flex; gap: 4px; align-items: center; margin: 0; }
+  #map-status { margin-top: 4px; color: var(--muted); }
+  #map-status:empty { display: none; }
   button {
     font: inherit; padding: 3px 10px; border-radius: 5px; border: 1px solid var(--line);
     background: #fff; color: var(--text); cursor: pointer;
@@ -101,7 +103,9 @@
   <div class="checks">
     <label><input autocomplete="off" id="show-ground" type="checkbox" checked> Ground</label>
     <label><input autocomplete="off" id="show-pits" type="checkbox" checked> Pits</label>
+    <label title="Lay the layers shown on the QGIS map (a street map, aerial photo ...) on the ground. The pipe, pit and Ground layers are left out."><input autocomplete="off" id="show-map" type="checkbox"> Map</label>
   </div>
+  <div id="map-status" role="status"></div>
   <button id="reset" type="button" title="Back to the starting view">Reset view</button>
   <div id="legend"></div>
 </div>

@@ -2,12 +2,15 @@
 """Main dock widget: layer/field setup, pick-a-pipe, path list, profile plot."""
 
 import csv
+import json
 import os
 
 from qgis.core import (
     Qgis,
     QgsApplication,
     QgsMapLayerProxyModel,
+    QgsMapRendererParallelJob,
+    QgsMapSettings,
     QgsProject,
     QgsRectangle,
     QgsSnappingConfig,
@@ -22,7 +25,9 @@ from qgis.gui import (
     QgsMapLayerComboBox,
     QgsVertexMarker,
 )
-from qgis.PyQt.QtCore import QEvent, QObject, QPointF, Qt, QSize, QTimer, QUrl
+from qgis.PyQt.QtCore import (
+    QBuffer, QByteArray, QEvent, QIODevice, QObject, QPointF, Qt, QSize, QTimer, QUrl,
+)
 from qgis.PyQt.QtGui import (
     QColor, QDesktopServices, QFont, QFontMetricsF, QIcon, QPainter, QPalette, QPixmap,
 )
@@ -71,6 +76,8 @@ from .viewer_server import ViewerServer
 PIT_ZOOM_SCALE = 250
 # The browser 3D viewer's page and scripts, served by ViewerServer.
 VIEWER_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "viewer")
+# JPEG quality of the QGIS map laid on the 3D ground.
+MAP_JPEG_QUALITY = 85
 
 class _CountBadge(QLabel):
     """"N layers" text pinned to the top-right of a collapsible box's title row.
@@ -128,6 +135,12 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
         self._scene_id = 0
         self._scene_task = None
         self._scene_generation = 0  # bumped to ignore a task that finishes after close
+        self._scene_crs = None
+        # The QGIS map laid on the 3D ground, drawn when the viewer asks for it.
+        self._map_job = None        # QgsMapRendererParallelJob drawing it now
+        self._map_redraw = False    # draw again when that job finishes
+        self._map_image = None      # (scene id, JPEG bytes)
+        self._map_error = None
 
         # Design mode: pipes are digitised straight into a design layer.
         self._design_layer = None
@@ -1555,6 +1568,13 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
             )
             return
 
+        # The map laid on the 3D ground is drawn in the pipes' own CRS, which is
+        # the one the scene (and the DEM read) uses.
+        try:
+            crs = pipes[0].layer.crs()
+        except RuntimeError:  # its layer has been removed since the plot
+            crs = QgsProject.instance().crs()
+
         dem = None
         dem_layer = self._dem_combo.currentLayer()
         if dem_layer is not None:
@@ -1573,7 +1593,7 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
             "Building 3D network view",
             self._build_scene_task,
             pipes, graph, pit_records, dem, title,
-            on_finished=lambda exception, scene=None: self._on_scene_built(generation, exception, scene),
+            on_finished=lambda exception, scene=None: self._on_scene_built(generation, exception, scene, crs),
         )
         self._scene_task = task
         QgsApplication.taskManager().addTask(task)
@@ -1590,7 +1610,7 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
             progress=task.setProgress, is_canceled=task.isCanceled,
         )
 
-    def _on_scene_built(self, generation, exception, scene):
+    def _on_scene_built(self, generation, exception, scene, crs):
         if generation != self._scene_generation:
             return  # the panel was closed (or a newer build started) meanwhile
         self._scene_task = None
@@ -1610,6 +1630,7 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
         if self._viewer_server is None:
             self._viewer_server = ViewerServer(VIEWER_DIR, self)
             self._viewer_server.set_pick_handler(self._on_viewer_pick)
+            self._viewer_server.set_map_handler(self._on_viewer_map)
         if not self._viewer_server.start():
             QMessageBox.critical(self, MESSAGE_TAG, "Could not start the local server for the "
                                  f"3D view: {self._viewer_server.error_text()}")
@@ -1617,6 +1638,10 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
         self._scene_id += 1
         scene.payload["sceneId"] = self._scene_id
         self._scene = scene
+        self._scene_crs = crs
+        self._map_image = None
+        self._map_error = None
+        self._map_redraw = False  # a redraw asked for by the previous view
         self._viewer_server.set_scene(scene.payload, scene.ground)
         scene.payload = None  # the server keeps the encoded copy; picks only need pipes/pits
         QDesktopServices.openUrl(QUrl(self._viewer_server.url()))
@@ -1669,6 +1694,101 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
                     "message": "Its layer is no longer in the QGIS project."}
         return {"ok": True, "title": title, "rows": rows}
 
+    def _on_viewer_map(self, query):
+        """The viewer wants the QGIS map to lay on its ground.
+
+        ``draw=1`` (sent when Map is ticked) starts drawing it afresh, so it
+        matches the QGIS map as it is now. Until the image is ready the reply
+        is 202 and the viewer asks again; then it is the image, as a JPEG.
+        """
+        scene = self._scene
+        if scene is None or query.get("scene") != str(self._scene_id):
+            return self._map_reply(409, "This 3D view is out of date. Reload the page to see "
+                                        "the latest one from QGIS.")
+        if scene.map_extent is None:
+            return self._map_reply(404, "There is no ground to lay the map on. Pick a "
+                                        "Ground (DEM) layer and open the 3D view again.")
+        if query.get("draw"):
+            self._map_image = None
+            self._map_error = None
+            if self._map_job is None:
+                self._draw_map()
+            else:
+                self._map_redraw = True  # the running one may predate a change in QGIS
+        if self._map_job is not None:
+            return 202, b"{}", "application/json"
+        if self._map_image is not None and self._map_image[0] == self._scene_id:
+            return 200, self._map_image[1], "image/jpeg"
+        return self._map_reply(404, self._map_error or "The map has not been drawn. Tick Map again.")
+
+    @staticmethod
+    def _map_reply(status, message):
+        return status, json.dumps({"message": message}).encode("utf-8"), "application/json"
+
+    def _map_layers(self):
+        """The layers shown on the QGIS map, top first, less the pipe, pit,
+        design and Ground layers: the 3D view draws all of those itself."""
+        skip = {layer.id() for layer in self._pipe_layers.layers() + self._pit_layers.layers()}
+        dem_layer = self._dem_combo.currentLayer()
+        if dem_layer is not None:
+            skip.add(dem_layer.id())
+        if self._design_layer_alive():
+            skip.add(self._design_layer.id())
+        return [layer for layer in self._canvas.layers() if layer.id() not in skip]
+
+    def _draw_map(self):
+        """Draw the QGIS map over the 3D ground's extent, in the background.
+
+        It looks as the map canvas would zoomed to the network (same layers,
+        styles and background, labels and lines the same size relative to the
+        map) but sharper: up to 4096 pixels across, north up, in the pipes'
+        CRS. QGIS draws it on its own threads; ``_on_map_drawn`` picks it up.
+        """
+        scene = self._scene
+        if scene is None or scene.map_extent is None:
+            return
+        layers = self._map_layers()
+        if not layers:
+            self._map_error = ("No layers are shown on the QGIS map apart from the pipe, pit and "
+                               "Ground layers. Turn on a street map or aerial layer, then tick Map again.")
+            return
+        settings = QgsMapSettings(self._canvas.mapSettings())
+        settings.setLayers(layers)
+        settings.setDestinationCrs(self._scene_crs)
+        settings.setRotation(0)
+        # The image has several times the canvas's pixels, so it gets several
+        # times its DPI, or labels would shrink to specks in the 3D view.
+        canvas_pixels = max(self._canvas.width(), self._canvas.height(), 1)
+        sharper = max(1.0, max(scene.map_size) / canvas_pixels)
+        settings.setDevicePixelRatio(1)
+        settings.setOutputDpi(settings.outputDpi() * sharper)
+        settings.setOutputSize(QSize(*scene.map_size))
+        settings.setExtent(QgsRectangle(*scene.map_extent))
+        background = settings.backgroundColor()
+        background.setAlpha(255)  # a JPEG has no see-through
+        settings.setBackgroundColor(background)
+
+        job = QgsMapRendererParallelJob(settings)
+        scene_id = self._scene_id
+        job.finished.connect(lambda: self._on_map_drawn(job, scene_id))
+        self._map_job = job
+        job.start()
+
+    def _on_map_drawn(self, job, scene_id):
+        if job is not self._map_job:
+            return
+        self._map_job = None
+        if self._map_redraw:
+            self._map_redraw = False
+            self._draw_map()
+            return
+        data = QByteArray()
+        buffer = QBuffer(data)
+        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+        job.renderedImage().save(buffer, "JPG", MAP_JPEG_QUALITY)
+        buffer.close()
+        self._map_image = (scene_id, data.data())
+
     # ------------------------------------------------------------- cleanup
     def closeEvent(self, event):
         if self._highlight is not None:
@@ -1682,6 +1802,10 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
             except RuntimeError:  # already finished and deleted by the task manager
                 pass
             self._scene_task = None
+        if self._map_job is not None:
+            self._map_redraw = False
+            self._map_job.cancel()  # waits for its drawing threads to stop
+            self._map_job = None
         if self._viewer_server is not None:
             self._viewer_server.stop()
         super().closeEvent(event)
