@@ -34,7 +34,7 @@ server=False
 
 changelog=
     2.1 - 3D view
-        * New 3D button (top-right toolbar, after Zoom full) opens the plotted network in 3D in your web browser: the traced upstream network, the selected chain, or the design alignment
+        * New 3D button (top-right toolbar, after Zoom full) opens the plotted network in 3D in your web browser: the traced upstream network, the selected pipes, or the design alignment
         * Pipes drawn round along the digitised alignment (box culverts as boxes), pits from bottom to top by the long-section rules (open pits as purple squares lined up with their pipe, junction pits as yellow rounds), and the DEM as a shaded ground surface with an opacity slider and vertical exaggeration (opens at 8x)
         * Zoom to full extent button, Home key or double-click on empty space fits the network on screen at the current viewing angle; panning stops about one network width away so the view can't get lost
         * An open pit over a DEM gap stands up to the highest pipe obvert instead of dropping to its US_Invert offset
@@ -44,6 +44,7 @@ changelog=
         * Map tick box in 3D lays the QGIS map on the ground: QGIS draws the layers showing on its canvas (street map, aerial photo, cadastre; not the pipe, pit, design or DEM layers) at up to 4096 pixels across, afresh each time it's ticked
         * The scene is built in a background task and drawn by the browser, so QGIS stays responsive; the ground mesh is capped at about 300,000 points so it stays smooth on laptop graphics
         * Served from a local-only server (127.0.0.1 with a random key in the address) that stops when the panel closes; three.js 0.186.1 is bundled, so no internet is needed
+        * Plot selected pipes only mode no longer needs one unbroken chain: separate lines and branches in the selection, on any of the pipe layers, each get their own path in the Paths list (Selected 1, Selected 2, ...). Branches of one connected selection share its outlet chainage; each separate line starts at 0. A warning names connected pipes that end in more than one place downstream, as one may be digitised against the flow. One connected line plots exactly as before, and Trace upstream is unchanged
         * Fix: with several pipe layers, the whole upstream network (Highlight only selected path off) could miss pipes whose feature id matched one in another layer
     1.3 - Native chart and interpolated inverts
         * The long-section chart is now drawn natively with Qt instead of Plotly in a web view: no plotly package, no web view and no internet needed, with smoother hover, pan and zoom

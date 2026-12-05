@@ -67,7 +67,10 @@ from ..core.network_graph import build_pipe_graph
 from ..core.pit_model import match_pits_to_path
 from ..core.plot_builder import pipe_tooltip, pit_tooltip
 from ..core.profile_model import ProfileData
-from ..core.trace import Path, collect_upstream_network, enumerate_upstream_paths, order_selected_chain
+from ..core.trace import (
+    MAX_PATHS, Path, collect_upstream_network, enumerate_upstream_paths, order_selected_chain,
+    split_selected_paths,
+)
 from .layer_list import LayerListWidget
 from .plot_view import ProfilePlotView
 from .viewer_server import ViewerServer
@@ -121,6 +124,8 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
         self._graph = None
         self._paths = []
         self._ch_max = 0.0
+        self._plotted_selected = False  # the last run was "Plot selected pipes only"
+        self._separate_paths = False    # its paths are separate runs, aligned per group
         self._upstream_pipes = []
         self._pit_records = []
         self._highlight = None
@@ -347,8 +352,11 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
         hint = QLabel(
             "<b>Trace upstream</b> mode: select the downstream-most pipe on "
             "the map. <b>Selected pipes only</b> mode: select every pipe you "
-            "want plotted (they must form one connected, unbroken line). "
-            "Then click <b>Run Plot</b> (top-right of the panel)."
+            "want plotted. One connected line gives one path; separate lines "
+            "and branches each get their own path. "
+            "Then click <b>Run Plot</b> (top-right of the panel). With "
+            "<b>Highlight only selected path</b> on, the map then shows only "
+            "the current path, so select again before the next run."
         )
         hint.setWordWrap(True)
         hint.setTextFormat(Qt.TextFormat.RichText)
@@ -755,7 +763,8 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
                     found.append(record)
             return found
 
-        paths = [Path(label=p.label, pipes=pipes) for p in self._paths if (pipes := current(p.pipes))]
+        paths = [Path(label=p.label, pipes=pipes, group=p.group)
+                 for p in self._paths if (pipes := current(p.pipes))]
         if not paths:
             bar.pushMessage(MESSAGE_TAG, "The plotted pipes are no longer in the input layers.",
                             level=Qgis.MessageLevel.Warning, duration=6)
@@ -792,7 +801,7 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
             QMessageBox.warning(
                 self,
                 MESSAGE_TAG,
-                "Select one or more connected pipes on the map first, then "
+                "Select the pipes to plot on the map first, then "
                 "click Run Plot." if selected_only else
                 "Select the downstream pipe on the map first, then click Run Plot.",
             )
@@ -817,19 +826,24 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
             )
             return
 
+        split_groups = []
         if selected_only:
+            # One connected line plots exactly as it always has. Anything else
+            # (separate lines, branches) is split into one path per run.
             chain = order_selected_chain(seeds)
-            if chain is None:
-                QMessageBox.warning(
-                    self,
-                    MESSAGE_TAG,
-                    "Selected pipes are not one continuous, connected line "
-                    "(in the digitised flow direction). Select an unbroken "
-                    "chain of pipes with no gaps or branches.",
-                )
-                return
-            self._paths = [Path(label="Selected pipes", pipes=chain)]
-            self._upstream_pipes = chain
+            self._separate_paths = chain is None
+            if chain is not None:
+                self._paths = [Path(label="Selected pipes", pipes=chain)]
+                self._upstream_pipes = chain
+                message = f"Plotting {len(chain)} selected pipe(s)."
+            else:
+                runs, groups, split_groups, capped = split_selected_paths(seeds)
+                self._paths = [Path(label=f"Selected {i + 1}", pipes=run, group=group)
+                               for i, (run, group) in enumerate(zip(runs, groups))]
+                self._upstream_pipes = list(seeds)
+                message = f"Plotted {len(seeds)} selected pipes as {len(runs)} separate paths."
+                if capped:
+                    message += f" Only the first {MAX_PATHS} are listed."
         else:
             # Enumerate plottable long-section paths from the first selected pipe.
             self._paths = enumerate_upstream_paths(self._graph, seeds[0])
@@ -839,6 +853,9 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
                 for pipe in collect_upstream_network(self._graph, seed):
                     collected[(pipe.layer.id(), pipe.fid)] = pipe
             self._upstream_pipes = list(collected.values())
+            message = f"{len(self._paths)} upstream path(s) found from the selected pipe."
+            self._separate_paths = False
+        self._plotted_selected = selected_only
 
         # Pit records (every type) from every configured pit layer.
         self._pit_records = self._build_pit_records()
@@ -858,16 +875,22 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
         if self._paths:
             self._path_list.setCurrentRow(0)
             self._tabs.setCurrentWidget(self._plot_tab)
-        message = (
-            f"Plotting {len(chain)} selected pipe(s)." if selected_only else
-            f"{len(self._paths)} upstream path(s) found from the selected pipe."
-        )
         self._iface.messageBar().pushMessage(
             MESSAGE_TAG,
             message,
             level=Qgis.MessageLevel.Success,
             duration=6,
         )
+        for ends in split_groups:
+            ids = ", ".join(pipe.id_label for pipe in ends[:5]) + (" ..." if len(ends) > 5 else "")
+            self._iface.messageBar().pushMessage(
+                MESSAGE_TAG,
+                f"Selected pipes that are connected end in more than one place downstream "
+                f"({ids}). One of the pipes there may be digitised against the flow, so "
+                "check its direction.",
+                level=Qgis.MessageLevel.Warning,
+                duration=10,
+            )
 
     def _step_path(self, delta):
         """Select the previous (-1) or next (+1) path."""
@@ -918,7 +941,15 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
             self._select_pipes_on_map(self._upstream_pipes)
 
     def _build_profile(self, path):
-        offset = max(self._ch_max - path_length(path.pipes), 0.0)
+        # Paths that share a downstream end are right-aligned on it, so the
+        # outlet keeps its chainage when switching paths. Separate selected
+        # runs only share it within their own group, so each group's longest
+        # path starts at 0.
+        if self._separate_paths:
+            longest = max(path_length(p.pipes) for p in self._paths if p.group == path.group)
+            offset = max(longest - path_length(path.pipes), 0.0)
+        else:
+            offset = max(self._ch_max - path_length(path.pipes), 0.0)
         us_stations, ds_stations = build_chainage(path.pipes, start_station=offset)
         pipes, unresolved = resolve_continuous_inverts(path.pipes, us_stations, ds_stations)
         if unresolved:
@@ -1554,7 +1585,7 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
             title = "Design alignment"
         else:
             pipes, graph, pit_records = list(self._upstream_pipes), self._graph, list(self._pit_records)
-            if self._paths and self._paths[0].label == "Selected pipes":
+            if self._paths and self._plotted_selected:
                 title = "Selected pipes"
             elif self._paths:
                 title = f"Upstream of {self._paths[0].pipes[-1].id_label}"

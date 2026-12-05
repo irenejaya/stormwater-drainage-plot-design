@@ -20,6 +20,8 @@ Two halves, one dock:
 - Reads TUFLOW-style `1d_nwk` pipe and pit attributes.
 - Traces upstream from the selected downstream pipe, branching into one **Path**
   per tributary.
+- Or plots just the pipes you select. One connected line gives one path;
+  separate lines and branches each get their own path.
 - Multiple pipe layers and multiple pit layers at once, with connectivity
   snapped **across** layers. Each input shows how many layers are added
   (e.g. "3 layers") beside its Field configurations row.
@@ -131,7 +133,12 @@ Two halves, one dock:
    raster.
 2. Choose a **Mode**:
    - *Trace upstream from selected pipe* — select the downstream-most pipe.
-   - *Plot selected pipes only* — select an unbroken chain of pipes.
+   - *Plot selected pipes only* — select every pipe you want plotted, on one
+     layer or several. One connected line gives one path. Separate lines, and
+     branches within a connected selection, each get their own path in the
+     **Paths** list (*Selected 1*, *Selected 2*, ...). Branches of one connected
+     selection share its outlet chainage, like a trace; each separate line
+     starts at chainage 0.
 3. Select the pipe(s) on the map with QGIS's normal selection tool.
 4. Click the green **Run Plot** button (top right of the panel).
 5. Pick a **Path** from the list to plot it, or step through them with the ▲ / ▼
@@ -273,7 +280,7 @@ At 1× on all three, everything is drawn at its real size.
 What it shows:
 
 - The network the plot traced: the whole upstream network in *Trace upstream*
-  mode, or the selected chain in *Plot selected pipes only* mode. In design mode
+  mode, or the selected pipes in *Plot selected pipes only* mode. In design mode
   it shows the design alignment.
 - **Pipes** at their real width and height (times the Pipe size slider),
   following the digitised alignment, graded from US to DS invert. Box culverts (`R`/`B`) are boxes; everything
@@ -340,7 +347,10 @@ reach QGIS after that.
 
 - Layers are assumed to share the project CRS; no reprojection is applied.
 - The upstream trace expects pipes digitised in the flow direction — first
-  vertex upstream, last vertex downstream.
+  vertex upstream, last vertex downstream. *Plot selected pipes only* follows
+  the same direction to split a selection into paths, and warns when connected
+  selected pipes end in more than one place downstream, which usually means
+  one of them is digitised against the flow.
 - The design chain is a single unbranched run. Branches and gaps are detected
   and the unreachable pipes are listed last rather than scrambling the chainage.
 - Extending a design **upstream** shifts every chainage, so newly added pipes
