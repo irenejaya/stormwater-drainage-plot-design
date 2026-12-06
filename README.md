@@ -195,7 +195,7 @@ How pits are drawn:
   - `Conn_1D_2D` = `SXL`: `US_Invert` is how far the 2D cell is lowered, so the top is ground minus `US_Invert` (`0.1` puts it 0.1 m below ground).
   - Anything else: the top is ground plus `US_Invert`, so it only reaches the ground when that offset is 0.
   - `US_Invert` = `-99999` (or blank) puts the top at ground, which TUFLOW takes from the 2D cell's ZC and the plot takes from the DEM.
-  - Where the top is measured from ground and no DEM is selected, it falls back to the highest obvert of the pipes meeting there, as for a junction pit.
+- Hovering or clicking a pit (in the chart or in 3D) shows its `US_Invert` and `DS_Invert` exactly as they are in the pit layer, `-99999` included, not the levels drawn. Pipes are different: a pipe shows its interpolated inverts.
 - Pits are only drawn where they sit on a pipe node of the plotted path.
 
 ### Designing a new pipe run

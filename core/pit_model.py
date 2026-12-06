@@ -125,6 +125,10 @@ class PlottedPit:
     fid: "int | None" = None
     point: object = None
     is_junction: bool = False  # NULL / blank / "node" Type: drawn as a junction pit
+    # US_Invert / DS_Invert exactly as in the pit layer (-99999 included), shown
+    # when the pit is clicked. ``top`` and ``bottom`` are what is drawn.
+    us_invert: "float | None" = None
+    ds_invert: "float | None" = None
 
 
 def _junction_top(ground_xy, chainage, upstream_pipe, downstream_pipe):
@@ -143,7 +147,7 @@ def _junction_top(ground_xy, chainage, upstream_pipe, downstream_pipe):
     return max(obverts) if obverts else None
 
 
-def _pit_top(pit, ground_xy, chainage, upstream_pipe=None, downstream_pipe=None):
+def _pit_top(pit, ground_xy, chainage):
     """Top-of-pit level for an open pit, from US_Invert as TUFLOW reads it.
 
     * Conn_1D_2D "SX": US_Invert is the top level.
@@ -152,9 +156,8 @@ def _pit_top(pit, ground_xy, chainage, upstream_pipe=None, downstream_pipe=None)
     * Anything else: US_Invert is an offset above ground.
 
     A US_Invert of -99999 (or none) puts the top at ground, which TUFLOW takes
-    from the 2D cell's ZC. With no ground to measure from (no DEM sampled),
-    the top falls back to the highest obvert of the pipes there, like a
-    junction pit's.
+    from the 2D cell's ZC. With no DEM sampled, the top is the US_Invert value
+    itself.
     """
     conn = str(pit.conn_1d_2d or "").strip().upper()
     value = pit.us_invert
@@ -166,7 +169,7 @@ def _pit_top(pit, ground_xy, chainage, upstream_pipe=None, downstream_pipe=None)
 
     ground_elev = elevation_at_chainage(ground_xy, chainage)
     if ground_elev is None:
-        return _junction_top([], chainage, upstream_pipe, downstream_pipe)
+        return pit.us_invert  # no DEM sampled - best we can do
     if value is None:
         return ground_elev
     return ground_elev - value if conn == "SXL" else ground_elev + value
@@ -195,7 +198,7 @@ def pit_levels(pit, ground_elev, upstream_pipe, downstream_pipe):
     if is_junction_type(pit.pit_type):
         top = _junction_top(ground_xy, 0.0, upstream_pipe, downstream_pipe)
     else:
-        top = _pit_top(pit, ground_xy, 0.0, upstream_pipe, downstream_pipe)
+        top = _pit_top(pit, ground_xy, 0.0)
     return bottom, top
 
 
@@ -237,9 +240,11 @@ def match_pits_to_path(pipes, us_stations, ds_stations, pit_records, ground_xy, 
         if junction:
             top = _junction_top(ground_xy, chainage, upstream_pipe, downstream_pipe)
         else:
-            top = _pit_top(pit, ground_xy, chainage, upstream_pipe, downstream_pipe)
+            top = _pit_top(pit, ground_xy, chainage)
         if top is None:
-            issues.append(f"Pit {pit.id_label}: no ground sampled and no connected pipe - skipped.")
+            reason = ("no ground sampled and no connected pipe" if junction
+                      else "no US_Invert and no ground sampled")
+            issues.append(f"Pit {pit.id_label}: {reason} - skipped.")
             continue
 
         plotted.append(
@@ -255,6 +260,8 @@ def match_pits_to_path(pipes, us_stations, ds_stations, pit_records, ground_xy, 
                 fid=pit.fid,
                 point=pit.point,
                 is_junction=junction,
+                us_invert=pit.us_invert,
+                ds_invert=pit.ds_invert,
             )
         )
     return plotted, issues

@@ -166,9 +166,9 @@ def match_network_pits(pipes, pit_records, ground_at=None, tolerance=PIT_TOLERAN
         ground = ground_at(pit.point) if ground_at is not None else None
         bottom, top = pit_levels(pit, ground, upstream, downstream)
         if bottom is not None and top is not None and top < bottom:
-            # A top below the bottom (an SX level or SXL lowering below the
-            # pit's invert) can't be drawn. Stand it up to the highest pipe
-            # obvert there instead.
+            # No ground under the pit (a DEM gap), so its top fell back to its
+            # US_Invert, an offset above ground rather than a level. Stand it
+            # up to the highest pipe obvert there instead.
             top = bottom
             if upstream is not None:
                 top = max(top, upstream.ds_invert + pipe_rise(upstream))
@@ -190,6 +190,8 @@ def match_network_pits(pipes, pit_records, ground_at=None, tolerance=PIT_TOLERAN
                 fid=pit.fid,
                 point=pit.point,
                 is_junction=is_junction_type(pit.pit_type),
+                us_invert=pit.us_invert,
+                ds_invert=pit.ds_invert,
             )
         )
         headings.append(_node_heading(arriving, leaving))
