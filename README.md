@@ -24,7 +24,9 @@ Two halves, one dock:
   separate lines and branches each get their own path.
 - Multiple pipe layers and multiple pit layers at once, with connectivity
   snapped **across** layers. Each input shows how many layers are added
-  (e.g. "3 layers") beside its Field configurations row.
+  (e.g. "3 layers") beside its Field configurations row. A layer removed from
+  the project drops out of its list by itself, and closing the project or
+  opening another one empties both lists.
 - Ground line sampled from a DEM at the raster cell size, along the real
   digitised alignment (not just endpoints).
 - Paths are right-aligned on a shared outlet chainage, so the outlet stays put
