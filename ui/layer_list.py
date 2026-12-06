@@ -3,8 +3,9 @@
 Pits panels so either can combine features from several layers.
 
 Layers are stored by id (not object reference) and re-resolved from
-QgsProject on every ``layers()`` call, so a layer removed from the project
-later just silently drops out of the table instead of raising.
+QgsProject on every ``layers()`` call. A layer removed from the project
+(including by closing or switching projects) is taken out of the table, as
+if "-" had been pressed for it.
 """
 
 from qgis.core import QgsProject
@@ -80,6 +81,8 @@ class LayerListWidget(QWidget):
         self._table.setMaximumHeight(110)
         layout.addWidget(self._table)
 
+        QgsProject.instance().layersRemoved.connect(self._on_project_layers_removed)
+
     # -------------------------------------------------------------- public
     def layers(self):
         """Return the currently-valid layers in table order."""
@@ -137,3 +140,13 @@ class LayerListWidget(QWidget):
             return
         self._table.removeRow(row)
         self.changed.emit()
+
+    def _on_project_layers_removed(self, layer_ids):
+        """Take layers removed from the project out of the table."""
+        removed = set(layer_ids)
+        rows = [row for row in range(self._table.rowCount())
+                if self._table.item(row, 0).data(Qt.ItemDataRole.UserRole) in removed]
+        for row in reversed(rows):
+            self._table.removeRow(row)
+        if rows:
+            self.changed.emit()

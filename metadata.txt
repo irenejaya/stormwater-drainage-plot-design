@@ -13,7 +13,9 @@ about=Dockable long-section plotting and design tool for stormwater drainage net
     <b>Design</b> — Start a pipe layer carrying the design schema, then draw pipes with QGIS's normal digitising tools and snapping; every line becomes one pipe. Inverts are graded automatically from a minimum ground cover, pipe diameter and slope, and can be edited live in a table that stays in sync with the layer. Recalculate the whole chain after moving the alignment or changing the design settings.
     <br><br>
     <b>Export</b> — Send the plotted profile to CSV: paired X/Y series (ground, invert, obvert, pits) ready to chart, plus a per-pipe band table with chainage, levels, grade, cover and depth to invert for long-section drafting.
-version=1.3
+    <br><br>
+    <b>3D view</b>: Open the plotted network in 3D in your web browser, with round pipes, pits and a see-through DEM ground surface, optionally with your QGIS map (street map, aerial photo) laid on it. Click a pipe or pit in 3D to highlight and zoom to it on the QGIS map. The 3D drawing runs in the browser, outside QGIS, and the three.js library is bundled so it works offline.
+version=2.1
 author=Irene Jaya
 email=irenejaya1@gmail.com
 
@@ -21,7 +23,7 @@ tracker=https://github.com/irenejaya/stormwater-drainage-plot-design/issues
 repository=https://github.com/irenejaya/stormwater-drainage-plot-design
 homepage=https://github.com/irenejaya/stormwater-drainage-plot-design
 
-tags=python,stormwater,drainage,pipe,pipes,culvert,culverts,pit,pits,sewer,long section,longitudinal section,long-section,profile,invert,chainage,network,trace,flow trace,design,grade,cover,dem,elevation,hydrology,hydraulics,tuflow,1d_nwk
+tags=python,stormwater,drainage,pipe,pipes,culvert,culverts,pit,pits,sewer,long section,longitudinal section,long-section,profile,invert,chainage,network,trace,flow trace,design,grade,cover,dem,elevation,hydrology,hydraulics,tuflow,1d_nwk,3d,3d view
 
 category=Plugin
 icon=icon.svg
@@ -31,6 +33,22 @@ hasProcessingProvider=no
 server=False
 
 changelog=
+    2.1 - 3D view
+        * New 3D button (top-right toolbar, after Zoom full) opens the plotted network in 3D in your web browser: the traced upstream network, the selected pipes, or the design alignment
+        * Pipes drawn round along the digitised alignment (box culverts as boxes), pits from bottom to top by the long-section rules (open pits as purple squares lined up with their pipe, junction pits as yellow rounds), and the DEM as a shaded ground surface with an opacity slider and vertical exaggeration (opens at 8x)
+        * Zoom to full extent button, Home key or double-click on empty space fits the network on screen at the current viewing angle; panning stops about one network width away so the view can't get lost
+        * An open pit over a DEM gap stands up to the highest pipe obvert instead of dropping to its US_Invert offset
+        * Pipes stay round at any vertical exaggeration: Pipe size and Pit size sliders (1x to 10x, opening at 8x and 4x) set how big pipes and pits are drawn, separately from the vertical exaggeration; a pipe sits on its invert, and with Pipe size equal to the vertical exaggeration its obvert and cover line up exactly too
+        * Bends inside a pipe get a rounded joint, and a pit is never drawn narrower than the pipes going into it
+        * Click a pipe or pit in 3D to highlight and zoom to it on the QGIS map, with its attributes shown in the viewer
+        * Map tick box in 3D lays the QGIS map on the ground: QGIS draws the layers showing on its canvas (street map, aerial photo, cadastre; not the pipe, pit, design or DEM layers) at up to 4096 pixels across, afresh each time it's ticked
+        * The scene is built in a background task and drawn by the browser, so QGIS stays responsive; the ground mesh is capped at about 300,000 points so it stays smooth on laptop graphics
+        * Served from a local-only server (127.0.0.1 with a random key in the address) that stops when the panel closes; three.js 0.186.1 is bundled, so no internet is needed
+        * Plot selected pipes only mode no longer needs one unbroken chain: separate lines and branches in the selection, on any of the pipe layers, each get their own path in the Paths list (Selected 1, Selected 2, ...). Branches of one connected selection share its outlet chainage; each separate line starts at 0. A warning names connected pipes that end in more than one place downstream, as one may be digitised against the flow. One connected line plots exactly as before, and Trace upstream is unchanged
+        * Fix: open pit tops follow the TUFLOW manual's US_Invert rules. US_Invert = -99999 puts the top at the DEM ground for every Conn_1D_2D (it was plotted at -99999), and SXL lowers the top below ground by US_Invert
+        * Hovering or clicking a pit, in the chart or in 3D, shows its US_Invert and DS_Invert exactly as in the pit layer (-99999 included) instead of the Top and Bottom levels drawn
+        * A pipe or pit layer removed from the project drops out of the Pipe and Pits input lists by itself, as if - had been pressed for it; closing the project or opening another one empties both lists
+        * Fix: with several pipe layers, the whole upstream network (Highlight only selected path off) could miss pipes whose feature id matched one in another layer
     1.3 - Native chart and interpolated inverts
         * The long-section chart is now drawn natively with Qt instead of Plotly in a web view: no plotly package, no web view and no internet needed, with smoother hover, pan and zoom
         * Click a pipe or pit in the chart to pin it: it stays highlighted on the map and in the chart with its tooltip open until you right-click the chart and choose Clear highlight (one pin at a time)

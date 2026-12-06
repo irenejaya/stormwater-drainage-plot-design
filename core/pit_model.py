@@ -106,6 +106,7 @@ def build_pit_records(layer_specs):
 
 
 DS_INVERT_FOLLOW_PIPE = -99999  # sentinel meaning "use the connected pipe's invert"
+US_INVERT_GROUND = -99999  # sentinel meaning "the pit top is at ground (the 2D cell's ZC)"
 
 
 @dataclass
@@ -124,6 +125,10 @@ class PlottedPit:
     fid: "int | None" = None
     point: object = None
     is_junction: bool = False  # NULL / blank / "node" Type: drawn as a junction pit
+    # US_Invert / DS_Invert exactly as in the pit layer (-99999 included), shown
+    # when the pit is clicked. ``top`` and ``bottom`` are what is drawn.
+    us_invert: "float | None" = None
+    ds_invert: "float | None" = None
 
 
 def _junction_top(ground_xy, chainage, upstream_pipe, downstream_pipe):
@@ -143,19 +148,31 @@ def _junction_top(ground_xy, chainage, upstream_pipe, downstream_pipe):
 
 
 def _pit_top(pit, ground_xy, chainage):
-    """Top-of-pit level: absolute for Conn_1D_2D=="SX", else ground + offset."""
+    """Top-of-pit level for an open pit, from US_Invert as TUFLOW reads it.
+
+    * Conn_1D_2D "SX": US_Invert is the top level.
+    * "SXL": US_Invert is how far the 2D cell is lowered, so the top is
+      ground minus US_Invert.
+    * Anything else: US_Invert is an offset above ground.
+
+    A US_Invert of -99999 (or none) puts the top at ground, which TUFLOW takes
+    from the 2D cell's ZC. With no DEM sampled, the top is the US_Invert value
+    itself.
+    """
     conn = str(pit.conn_1d_2d or "").strip().upper()
-    if conn == "SX":
-        if pit.us_invert is not None:
-            return pit.us_invert
-        # SX with no defined level has nothing to fall back to except ground.
+    value = pit.us_invert
+    if value is not None and abs(value - US_INVERT_GROUND) < 0.5:
+        value = None  # -99999: at ground
+    if conn == "SX" and value is not None:
+        return value
     from .chainage import elevation_at_chainage
 
     ground_elev = elevation_at_chainage(ground_xy, chainage)
     if ground_elev is None:
         return pit.us_invert  # no DEM sampled - best we can do
-    offset = pit.us_invert if pit.us_invert is not None else 0.0
-    return ground_elev + offset
+    if value is None:
+        return ground_elev
+    return ground_elev - value if conn == "SXL" else ground_elev + value
 
 
 def _pit_bottom(pit, upstream_pipe, downstream_pipe):
@@ -170,6 +187,19 @@ def _pit_bottom(pit, upstream_pipe, downstream_pipe):
     if upstream_pipe is not None and upstream_pipe.ds_invert is not None:
         return upstream_pipe.ds_invert
     return None
+
+
+def pit_levels(pit, ground_elev, upstream_pipe, downstream_pipe):
+    """``(bottom, top)`` for a pit standing at one spot, by the same rules as the
+    long section. ``ground_elev`` is the ground level there (``None`` without a
+    DEM). Either level is ``None`` when it can't be worked out."""
+    ground_xy = [(0.0, ground_elev)] if ground_elev is not None else []
+    bottom = _pit_bottom(pit, upstream_pipe, downstream_pipe)
+    if is_junction_type(pit.pit_type):
+        top = _junction_top(ground_xy, 0.0, upstream_pipe, downstream_pipe)
+    else:
+        top = _pit_top(pit, ground_xy, 0.0)
+    return bottom, top
 
 
 def match_pits_to_path(pipes, us_stations, ds_stations, pit_records, ground_xy, tolerance=0.5):
@@ -230,6 +260,8 @@ def match_pits_to_path(pipes, us_stations, ds_stations, pit_records, ground_xy, 
                 fid=pit.fid,
                 point=pit.point,
                 is_junction=junction,
+                us_invert=pit.us_invert,
+                ds_invert=pit.ds_invert,
             )
         )
     return plotted, issues

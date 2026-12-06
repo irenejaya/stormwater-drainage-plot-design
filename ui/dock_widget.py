@@ -2,14 +2,19 @@
 """Main dock widget: layer/field setup, pick-a-pipe, path list, profile plot."""
 
 import csv
+import json
 import os
 
 from qgis.core import (
     Qgis,
     QgsApplication,
     QgsMapLayerProxyModel,
+    QgsMapRendererParallelJob,
+    QgsMapSettings,
     QgsProject,
+    QgsRectangle,
     QgsSnappingConfig,
+    QgsTask,
     QgsTolerance,
     QgsVectorLayer,
 )
@@ -20,8 +25,12 @@ from qgis.gui import (
     QgsMapLayerComboBox,
     QgsVertexMarker,
 )
-from qgis.PyQt.QtCore import QEvent, QObject, Qt, QSize, QTimer
-from qgis.PyQt.QtGui import QColor
+from qgis.PyQt.QtCore import (
+    QBuffer, QByteArray, QEvent, QIODevice, QObject, QPointF, Qt, QSize, QTimer, QUrl,
+)
+from qgis.PyQt.QtGui import (
+    QColor, QDesktopServices, QFont, QFontMetricsF, QIcon, QPainter, QPalette, QPixmap,
+)
 from qgis.PyQt.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -50,19 +59,28 @@ from qgis.PyQt.QtWidgets import (
 
 from ..constants import MESSAGE_TAG, PLUGIN_NAME
 from ..core import design as design_core
-from ..core import field_utils, pit_model, profile_export
+from ..core import field_utils, pit_model, profile_export, scene3d
 from ..core.chainage import build_chainage, path_length, point_at_distance
 from ..core.ground_sampler import find_ground_gaps, sample_ground_along_path
 from ..core.invert_interp import resolve_continuous_inverts
 from ..core.network_graph import build_pipe_graph
 from ..core.pit_model import match_pits_to_path
+from ..core.plot_builder import pipe_tooltip, pit_tooltip
 from ..core.profile_model import ProfileData
-from ..core.trace import Path, collect_upstream_network, enumerate_upstream_paths, order_selected_chain
+from ..core.trace import (
+    MAX_PATHS, Path, collect_upstream_network, enumerate_upstream_paths, order_selected_chain,
+    split_selected_paths,
+)
 from .layer_list import LayerListWidget
 from .plot_view import ProfilePlotView
+from .viewer_server import ViewerServer
 
 # Map scale used when clicking a pit in the plot (a point has no extent to fit).
 PIT_ZOOM_SCALE = 250
+# The browser 3D viewer's page and scripts, served by ViewerServer.
+VIEWER_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "viewer")
+# JPEG quality of the QGIS map laid on the 3D ground.
+MAP_JPEG_QUALITY = 85
 
 class _CountBadge(QLabel):
     """"N layers" text pinned to the top-right of a collapsible box's title row.
@@ -106,6 +124,8 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
         self._graph = None
         self._paths = []
         self._ch_max = 0.0
+        self._plotted_selected = False  # the last run was "Plot selected pipes only"
+        self._separate_paths = False    # its paths are separate runs, aligned per group
         self._upstream_pipes = []
         self._pit_records = []
         self._highlight = None
@@ -113,6 +133,19 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
         self._current_profile = None
         self._pinned = False  # a clicked plot feature keeps its map highlight
         self._chainage_marker = None
+
+        # 3D view: built in a background task, served to the browser locally.
+        self._viewer_server = None
+        self._scene = None
+        self._scene_id = 0
+        self._scene_task = None
+        self._scene_generation = 0  # bumped to ignore a task that finishes after close
+        self._scene_crs = None
+        # The QGIS map laid on the 3D ground, drawn when the viewer asks for it.
+        self._map_job = None        # QgsMapRendererParallelJob drawing it now
+        self._map_redraw = False    # draw again when that job finishes
+        self._map_image = None      # (scene id, JPEG bytes)
+        self._map_error = None
 
         # Design mode: pipes are digitised straight into a design layer.
         self._design_layer = None
@@ -175,6 +208,18 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
             lambda: self._plot_view.zoom_full(),
             fallback_text="Zoom full",
         ))
+        # The word "3D" says what this button does more plainly than any
+        # theme icon. It is drawn as an icon so it lines up with the rest,
+        # a little wider than them so the letters can be as tall as possible.
+        open_3d = self._icon_button(
+            self._text_icon("3D", self, QSize(26, 20)),
+            "Open the plotted network in 3D, in your web browser. Click a pipe "
+            "or pit there to find it on the map.",
+            self._on_open_3d,
+            fallback_text="3D",
+        )
+        open_3d.setIconSize(QSize(26, 20))
+        corner_layout.addWidget(open_3d)
         divider = QFrame()
         divider.setFrameShape(QFrame.Shape.VLine)
         divider.setFrameShadow(QFrame.Shadow.Sunken)
@@ -307,8 +352,11 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
         hint = QLabel(
             "<b>Trace upstream</b> mode: select the downstream-most pipe on "
             "the map. <b>Selected pipes only</b> mode: select every pipe you "
-            "want plotted (they must form one connected, unbroken line). "
-            "Then click <b>Run Plot</b> (top-right of the panel)."
+            "want plotted. One connected line gives one path; separate lines "
+            "and branches each get their own path. "
+            "Then click <b>Run Plot</b> (top-right of the panel). With "
+            "<b>Highlight only selected path</b> on, the map then shows only "
+            "the current path, so select again before the next run."
         )
         hint.setWordWrap(True)
         hint.setTextFormat(Qt.TextFormat.RichText)
@@ -511,9 +559,10 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
     @staticmethod
     def _icon_button(icon_name, tooltip, slot, fallback_text=""):
         """Flat QGIS-themed tool button, falling back to text if the icon is
-        missing from the active theme."""
+        missing from the active theme. ``icon_name`` is a theme icon name or
+        a ready-made QIcon."""
         button = QToolButton()
-        icon = QgsApplication.getThemeIcon(icon_name)
+        icon = QgsApplication.getThemeIcon(icon_name) if isinstance(icon_name, str) else icon_name
         if icon.isNull():
             button.setText(fallback_text or tooltip)
         else:
@@ -523,6 +572,36 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
         button.setAutoRaise(True)
         button.clicked.connect(slot)
         return button
+
+    @staticmethod
+    def _text_icon(text, widget, size):
+        """``text`` in bold as an icon of ``size`` (a QSize), centred on the
+        letters themselves rather than the font's line height, so it sits
+        level with the theme icons beside it. Drawn in the theme's button
+        text colour, so it suits dark themes too."""
+        font = QFont(widget.font())
+        font.setBold(True)
+        width, height = size.width(), size.height()
+        font.setPixelSize(height)
+        ink = QFontMetricsF(font).tightBoundingRect(text)
+        while font.pixelSize() > 6 and (ink.width() > width - 2 or ink.height() > height - 6):
+            font.setPixelSize(font.pixelSize() - 1)
+            ink = QFontMetricsF(font).tightBoundingRect(text)
+        color = widget.palette().color(QPalette.ColorRole.ButtonText)
+        icon = QIcon()
+        for ratio in (1.0, 2.0):  # crisp on standard and high-DPI screens
+            pixmap = QPixmap(round(width * ratio), round(height * ratio))
+            pixmap.setDevicePixelRatio(ratio)
+            pixmap.fill(Qt.GlobalColor.transparent)
+            painter = QPainter(pixmap)
+            painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+            painter.setFont(font)
+            painter.setPen(color)
+            painter.drawText(QPointF((width - ink.width()) / 2 - ink.left(),
+                                     (height - ink.height()) / 2 - ink.top()), text)
+            painter.end()
+            icon.addPixmap(pixmap)
+        return icon
 
     def _validate_pipe_layer(self, layer):
         existing = self._pipe_layers.layers()
@@ -684,7 +763,8 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
                     found.append(record)
             return found
 
-        paths = [Path(label=p.label, pipes=pipes) for p in self._paths if (pipes := current(p.pipes))]
+        paths = [Path(label=p.label, pipes=pipes, group=p.group)
+                 for p in self._paths if (pipes := current(p.pipes))]
         if not paths:
             bar.pushMessage(MESSAGE_TAG, "The plotted pipes are no longer in the input layers.",
                             level=Qgis.MessageLevel.Warning, duration=6)
@@ -721,7 +801,7 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
             QMessageBox.warning(
                 self,
                 MESSAGE_TAG,
-                "Select one or more connected pipes on the map first, then "
+                "Select the pipes to plot on the map first, then "
                 "click Run Plot." if selected_only else
                 "Select the downstream pipe on the map first, then click Run Plot.",
             )
@@ -746,19 +826,24 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
             )
             return
 
+        split_groups = []
         if selected_only:
+            # One connected line plots exactly as it always has. Anything else
+            # (separate lines, branches) is split into one path per run.
             chain = order_selected_chain(seeds)
-            if chain is None:
-                QMessageBox.warning(
-                    self,
-                    MESSAGE_TAG,
-                    "Selected pipes are not one continuous, connected line "
-                    "(in the digitised flow direction). Select an unbroken "
-                    "chain of pipes with no gaps or branches.",
-                )
-                return
-            self._paths = [Path(label="Selected pipes", pipes=chain)]
-            self._upstream_pipes = chain
+            self._separate_paths = chain is None
+            if chain is not None:
+                self._paths = [Path(label="Selected pipes", pipes=chain)]
+                self._upstream_pipes = chain
+                message = f"Plotting {len(chain)} selected pipe(s)."
+            else:
+                runs, groups, split_groups, capped = split_selected_paths(seeds)
+                self._paths = [Path(label=f"Selected {i + 1}", pipes=run, group=group)
+                               for i, (run, group) in enumerate(zip(runs, groups))]
+                self._upstream_pipes = list(seeds)
+                message = f"Plotted {len(seeds)} selected pipes as {len(runs)} separate paths."
+                if capped:
+                    message += f" Only the first {MAX_PATHS} are listed."
         else:
             # Enumerate plottable long-section paths from the first selected pipe.
             self._paths = enumerate_upstream_paths(self._graph, seeds[0])
@@ -768,6 +853,9 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
                 for pipe in collect_upstream_network(self._graph, seed):
                     collected[(pipe.layer.id(), pipe.fid)] = pipe
             self._upstream_pipes = list(collected.values())
+            message = f"{len(self._paths)} upstream path(s) found from the selected pipe."
+            self._separate_paths = False
+        self._plotted_selected = selected_only
 
         # Pit records (every type) from every configured pit layer.
         self._pit_records = self._build_pit_records()
@@ -787,16 +875,22 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
         if self._paths:
             self._path_list.setCurrentRow(0)
             self._tabs.setCurrentWidget(self._plot_tab)
-        message = (
-            f"Plotting {len(chain)} selected pipe(s)." if selected_only else
-            f"{len(self._paths)} upstream path(s) found from the selected pipe."
-        )
         self._iface.messageBar().pushMessage(
             MESSAGE_TAG,
             message,
             level=Qgis.MessageLevel.Success,
             duration=6,
         )
+        for ends in split_groups:
+            ids = ", ".join(pipe.id_label for pipe in ends[:5]) + (" ..." if len(ends) > 5 else "")
+            self._iface.messageBar().pushMessage(
+                MESSAGE_TAG,
+                f"Selected pipes that are connected end in more than one place downstream "
+                f"({ids}). One of the pipes there may be digitised against the flow, so "
+                "check its direction.",
+                level=Qgis.MessageLevel.Warning,
+                duration=10,
+            )
 
     def _step_path(self, delta):
         """Select the previous (-1) or next (+1) path."""
@@ -847,7 +941,15 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
             self._select_pipes_on_map(self._upstream_pipes)
 
     def _build_profile(self, path):
-        offset = max(self._ch_max - path_length(path.pipes), 0.0)
+        # Paths that share a downstream end are right-aligned on it, so the
+        # outlet keeps its chainage when switching paths. Separate selected
+        # runs only share it within their own group, so each group's longest
+        # path starts at 0.
+        if self._separate_paths:
+            longest = max(path_length(p.pipes) for p in self._paths if p.group == path.group)
+            offset = max(longest - path_length(path.pipes), 0.0)
+        else:
+            offset = max(self._ch_max - path_length(path.pipes), 0.0)
         us_stations, ds_stations = build_chainage(path.pipes, start_station=offset)
         pipes, unresolved = resolve_continuous_inverts(path.pipes, us_stations, ds_stations)
         if unresolved:
@@ -1464,10 +1566,277 @@ class StormwaterDrainageDockWidget(QgsDockWidget):
         self._highlight = highlight
         self._highlight_key = key
 
+    # ------------------------------------------------------------- 3D view
+    def _on_open_3d(self):
+        """Open the plotted network in 3D, in the web browser.
+
+        Shows what the plot traced (the whole upstream network, or the selected
+        chain), or the design alignment in design mode. The scene is built in a
+        background task so QGIS stays responsive, then served to the browser
+        from a local server. Rendering happens in the browser, outside QGIS.
+        """
+        bar = self._iface.messageBar()
+        if self._scene_task is not None:
+            bar.pushMessage(MESSAGE_TAG, "The 3D view is still being built.",
+                            level=Qgis.MessageLevel.Info, duration=4)
+            return
+        if self._design_active:
+            pipes, graph, pit_records = list(self._design_records), None, []
+            title = "Design alignment"
+        else:
+            pipes, graph, pit_records = list(self._upstream_pipes), self._graph, list(self._pit_records)
+            if self._paths and self._plotted_selected:
+                title = "Selected pipes"
+            elif self._paths:
+                title = f"Upstream of {self._paths[0].pipes[-1].id_label}"
+            else:
+                title = "Network"
+        if not pipes:
+            QMessageBox.information(
+                self, MESSAGE_TAG,
+                "Run a plot first. The 3D view shows the network the plot traced "
+                "(or the design alignment in design mode).",
+            )
+            return
+
+        # The map laid on the 3D ground is drawn in the pipes' own CRS, which is
+        # the one the scene (and the DEM read) uses.
+        try:
+            crs = pipes[0].layer.crs()
+        except RuntimeError:  # its layer has been removed since the plot
+            crs = QgsProject.instance().crs()
+
+        dem = None
+        dem_layer = self._dem_combo.currentLayer()
+        if dem_layer is not None:
+            extent = dem_layer.extent()
+            dem = scene3d.DemSource(
+                # A provider is not thread-safe: the task gets its own clone.
+                provider=dem_layer.dataProvider().clone(),
+                extent=(extent.xMinimum(), extent.yMinimum(), extent.xMaximum(), extent.yMaximum()),
+                cell=max(dem_layer.rasterUnitsPerPixelX(), dem_layer.rasterUnitsPerPixelY()),
+                make_rect=QgsRectangle,
+            )
+
+        self._scene_generation += 1
+        generation = self._scene_generation
+        task = QgsTask.fromFunction(
+            "Building 3D network view",
+            self._build_scene_task,
+            pipes, graph, pit_records, dem, title,
+            on_finished=lambda exception, scene=None: self._on_scene_built(generation, exception, scene, crs),
+        )
+        self._scene_task = task
+        QgsApplication.taskManager().addTask(task)
+        bar.pushMessage(
+            MESSAGE_TAG,
+            f"Building the 3D view of {len(pipes)} pipe(s). It opens in your web browser when ready.",
+            level=Qgis.MessageLevel.Info, duration=4,
+        )
+
+    @staticmethod
+    def _build_scene_task(task, pipes, graph, pit_records, dem, title):
+        return scene3d.build_scene(
+            pipes, graph, pit_records, dem=dem, title=title,
+            progress=task.setProgress, is_canceled=task.isCanceled,
+        )
+
+    def _on_scene_built(self, generation, exception, scene, crs):
+        if generation != self._scene_generation:
+            return  # the panel was closed (or a newer build started) meanwhile
+        self._scene_task = None
+        bar = self._iface.messageBar()
+        if exception is not None:
+            bar.pushMessage(MESSAGE_TAG, f"Could not build the 3D view: {exception}",
+                            level=Qgis.MessageLevel.Critical, duration=10)
+            return
+        if scene is None:
+            return  # cancelled
+        if not scene.payload:
+            bar.pushMessage(MESSAGE_TAG, "None of the plotted pipes has invert levels, so "
+                            "there is nothing to show in 3D.",
+                            level=Qgis.MessageLevel.Warning, duration=8)
+            return
+
+        if self._viewer_server is None:
+            self._viewer_server = ViewerServer(VIEWER_DIR, self)
+            self._viewer_server.set_pick_handler(self._on_viewer_pick)
+            self._viewer_server.set_map_handler(self._on_viewer_map)
+        if not self._viewer_server.start():
+            QMessageBox.critical(self, MESSAGE_TAG, "Could not start the local server for the "
+                                 f"3D view: {self._viewer_server.error_text()}")
+            return
+        self._scene_id += 1
+        scene.payload["sceneId"] = self._scene_id
+        self._scene = scene
+        self._scene_crs = crs
+        self._map_image = None
+        self._map_error = None
+        self._map_redraw = False  # a redraw asked for by the previous view
+        self._viewer_server.set_scene(scene.payload, scene.ground)
+        scene.payload = None  # the server keeps the encoded copy; picks only need pipes/pits
+        QDesktopServices.openUrl(QUrl(self._viewer_server.url()))
+
+        bar.pushMessage(
+            MESSAGE_TAG,
+            f"3D view opened in your web browser ({len(scene.pipes)} pipes, {len(scene.pits)} pits). "
+            "Click a pipe or pit there to find it on this map.",
+            level=Qgis.MessageLevel.Success, duration=8,
+        )
+        if scene.skipped:
+            ids = ", ".join(scene.skipped[:5]) + (" ..." if len(scene.skipped) > 5 else "")
+            bar.pushMessage(
+                MESSAGE_TAG,
+                f"{len(scene.skipped)} pipe(s) have no usable invert and are not drawn in 3D: {ids}",
+                level=Qgis.MessageLevel.Warning, duration=10,
+            )
+
+    def _on_viewer_pick(self, query):
+        """A pipe or pit was clicked in the browser: highlight and zoom to it
+        here, and send its details back for the viewer's info panel."""
+        scene = self._scene
+        try:
+            scene_id = int(query.get("scene", -1))
+            index = int(query.get("i", -1))
+        except ValueError:
+            return {"ok": False, "message": "Bad request."}
+        if scene is None or scene_id != self._scene_id:
+            return {"ok": False, "message": "This 3D view is out of date. Reload the page to "
+                                            "see the latest one from QGIS."}
+
+        kind = query.get("kind")
+        if kind == "pipe" and 0 <= index < len(scene.pipes):
+            feature = scene.pipes[index]
+            title, rows = pipe_tooltip(feature)
+            show = self._highlight_pipe
+        elif kind == "pit" and 0 <= index < len(scene.pits):
+            feature = scene.pits[index]
+            title, rows = pit_tooltip(feature)
+            show = self._highlight_pit
+        else:
+            return {"ok": False, "message": "Nothing to show."}
+
+        rows = [[label, value] for label, value in rows]
+        try:
+            rows.append(["Layer", feature.layer.name()])
+            show(feature, zoom=True)
+        except RuntimeError:  # the layer has been removed from the project
+            return {"ok": False, "title": title, "rows": rows,
+                    "message": "Its layer is no longer in the QGIS project."}
+        return {"ok": True, "title": title, "rows": rows}
+
+    def _on_viewer_map(self, query):
+        """The viewer wants the QGIS map to lay on its ground.
+
+        ``draw=1`` (sent when Map is ticked) starts drawing it afresh, so it
+        matches the QGIS map as it is now. Until the image is ready the reply
+        is 202 and the viewer asks again; then it is the image, as a JPEG.
+        """
+        scene = self._scene
+        if scene is None or query.get("scene") != str(self._scene_id):
+            return self._map_reply(409, "This 3D view is out of date. Reload the page to see "
+                                        "the latest one from QGIS.")
+        if scene.map_extent is None:
+            return self._map_reply(404, "There is no ground to lay the map on. Pick a "
+                                        "Ground (DEM) layer and open the 3D view again.")
+        if query.get("draw"):
+            self._map_image = None
+            self._map_error = None
+            if self._map_job is None:
+                self._draw_map()
+            else:
+                self._map_redraw = True  # the running one may predate a change in QGIS
+        if self._map_job is not None:
+            return 202, b"{}", "application/json"
+        if self._map_image is not None and self._map_image[0] == self._scene_id:
+            return 200, self._map_image[1], "image/jpeg"
+        return self._map_reply(404, self._map_error or "The map has not been drawn. Tick Map again.")
+
+    @staticmethod
+    def _map_reply(status, message):
+        return status, json.dumps({"message": message}).encode("utf-8"), "application/json"
+
+    def _map_layers(self):
+        """The layers shown on the QGIS map, top first, less the pipe, pit,
+        design and Ground layers: the 3D view draws all of those itself."""
+        skip = {layer.id() for layer in self._pipe_layers.layers() + self._pit_layers.layers()}
+        dem_layer = self._dem_combo.currentLayer()
+        if dem_layer is not None:
+            skip.add(dem_layer.id())
+        if self._design_layer_alive():
+            skip.add(self._design_layer.id())
+        return [layer for layer in self._canvas.layers() if layer.id() not in skip]
+
+    def _draw_map(self):
+        """Draw the QGIS map over the 3D ground's extent, in the background.
+
+        It looks as the map canvas would zoomed to the network (same layers,
+        styles and background, labels and lines the same size relative to the
+        map) but sharper: up to 4096 pixels across, north up, in the pipes'
+        CRS. QGIS draws it on its own threads; ``_on_map_drawn`` picks it up.
+        """
+        scene = self._scene
+        if scene is None or scene.map_extent is None:
+            return
+        layers = self._map_layers()
+        if not layers:
+            self._map_error = ("No layers are shown on the QGIS map apart from the pipe, pit and "
+                               "Ground layers. Turn on a street map or aerial layer, then tick Map again.")
+            return
+        settings = QgsMapSettings(self._canvas.mapSettings())
+        settings.setLayers(layers)
+        settings.setDestinationCrs(self._scene_crs)
+        settings.setRotation(0)
+        # The image has several times the canvas's pixels, so it gets several
+        # times its DPI, or labels would shrink to specks in the 3D view.
+        canvas_pixels = max(self._canvas.width(), self._canvas.height(), 1)
+        sharper = max(1.0, max(scene.map_size) / canvas_pixels)
+        settings.setDevicePixelRatio(1)
+        settings.setOutputDpi(settings.outputDpi() * sharper)
+        settings.setOutputSize(QSize(*scene.map_size))
+        settings.setExtent(QgsRectangle(*scene.map_extent))
+        background = settings.backgroundColor()
+        background.setAlpha(255)  # a JPEG has no see-through
+        settings.setBackgroundColor(background)
+
+        job = QgsMapRendererParallelJob(settings)
+        scene_id = self._scene_id
+        job.finished.connect(lambda: self._on_map_drawn(job, scene_id))
+        self._map_job = job
+        job.start()
+
+    def _on_map_drawn(self, job, scene_id):
+        if job is not self._map_job:
+            return
+        self._map_job = None
+        if self._map_redraw:
+            self._map_redraw = False
+            self._draw_map()
+            return
+        data = QByteArray()
+        buffer = QBuffer(data)
+        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+        job.renderedImage().save(buffer, "JPG", MAP_JPEG_QUALITY)
+        buffer.close()
+        self._map_image = (scene_id, data.data())
+
     # ------------------------------------------------------------- cleanup
     def closeEvent(self, event):
         if self._highlight is not None:
             self._highlight.hide()
         if self._chainage_marker is not None:
             self._chainage_marker.hide()
+        if self._scene_task is not None:
+            self._scene_generation += 1  # ignore its result
+            try:
+                self._scene_task.cancel()
+            except RuntimeError:  # already finished and deleted by the task manager
+                pass
+            self._scene_task = None
+        if self._map_job is not None:
+            self._map_redraw = False
+            self._map_job.cancel()  # waits for its drawing threads to stop
+            self._map_job = None
+        if self._viewer_server is not None:
+            self._viewer_server.stop()
         super().closeEvent(event)

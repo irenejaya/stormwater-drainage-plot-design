@@ -49,21 +49,25 @@ def pipe_tooltip(pipe):
     ]
 
 
+def _attribute_level(value):
+    """A pit's US_Invert / DS_Invert as stored in its layer, -99999 included."""
+    return "NULL" if value is None else f"{value:.2f}"
+
+
 def pit_tooltip(pit):
+    # Pits show their attribute values as they are, not the levels drawn.
+    inverts = [
+        ("US Invert", _attribute_level(getattr(pit, "us_invert", None))),
+        ("DS Invert", _attribute_level(getattr(pit, "ds_invert", None))),
+    ]
     if getattr(pit, "is_junction", False):
-        return pit.id_label, [
-            ("Type", "Junction"),
-            ("Top (ground)", f"{pit.top:.2f}"),
-            ("Bottom", f"{pit.bottom:.2f}"),
-        ]
+        return pit.id_label, [("Type", "Junction")] + inverts
     n_of = int(pit.number_of) if pit.number_of else 1
     return pit.id_label, [
         ("Type", str(pit.pit_type)),
         ("Inlet", str(pit.inlet_type)),
         ("No. of", str(n_of)),
-        ("Top", f"{pit.top:.2f}"),
-        ("Bottom", f"{pit.bottom:.2f}"),
-    ]
+    ] + inverts
 
 
 def data_extent(profile, design=None):

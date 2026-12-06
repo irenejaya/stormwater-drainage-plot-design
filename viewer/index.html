@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3D Network View</title>
+<style>
+  :root {
+    --panel: rgba(255, 255, 255, 0.92);
+    --text: #1f2933;
+    --muted: #5f6b76;
+    --line: rgba(31, 41, 51, 0.14);
+    --accent: #ff6a00;
+  }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; height: 100%; overflow: hidden; }
+  body {
+    font: 13px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    color: var(--text);
+    background: linear-gradient(#cfdbe6, #eef2f5 70%);
+  }
+  #view { position: fixed; inset: 0; }
+  #view canvas { display: block; }
+  .panel {
+    position: fixed; background: var(--panel); border: 1px solid var(--line);
+    border-radius: 8px; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12); padding: 10px 12px;
+  }
+  #controls {
+    top: 12px; left: 12px; width: 240px;
+    max-height: calc(100vh - 80px); overflow-y: auto; box-sizing: border-box;
+  }
+  #controls h1 { font-size: 14px; margin: 0 0 2px; }
+  #stats { color: var(--muted); margin-bottom: 8px; }
+  #controls label { display: block; margin: 6px 0 2px; }
+  #controls input[type=range] { width: 100%; }
+  .row { display: flex; justify-content: space-between; align-items: center; }
+  .checks { display: flex; gap: 14px; margin-top: 8px; }
+  .checks label { display: inline-flex; gap: 4px; align-items: center; margin: 0; }
+  #map-status { margin-top: 4px; color: var(--muted); }
+  #map-status:empty { display: none; }
+  button {
+    font: inherit; padding: 3px 10px; border-radius: 5px; border: 1px solid var(--line);
+    background: #fff; color: var(--text); cursor: pointer;
+  }
+  button:hover { background: #f1f4f7; }
+  #reset { margin-top: 10px; width: 100%; }
+  #legend { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 8px; }
+  #legend div { display: flex; align-items: center; gap: 6px; margin: 2px 0; }
+  .swatch { width: 18px; height: 8px; border-radius: 2px; display: inline-block; }
+  .swatch.pit { width: 10px; height: 10px; margin: 0 4px; }
+  .swatch.round { border-radius: 50%; }
+  #help { bottom: 12px; left: 12px; color: var(--muted); padding: 6px 10px; }
+  #info {
+    top: 12px; right: 12px; width: 280px; max-width: calc(100vw - 24px); box-sizing: border-box;
+    max-height: calc(100vh - 70px); overflow-y: auto; display: none;
+  }
+  #info .row { margin-bottom: 4px; gap: 8px; align-items: flex-start; }
+  #info h2 { font-size: 14px; margin: 0; min-width: 0; overflow-wrap: anywhere; }
+  #info table { width: 100%; border-collapse: collapse; }
+  #info td { padding: 1px 0; vertical-align: top; }
+  #info td:first-child { white-space: nowrap; padding-right: 12px; color: var(--muted); }
+  #info td:last-child { text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  #info-status { margin-top: 6px; color: var(--muted); }
+  #close-info { padding: 0 7px; }
+  #north {
+    position: fixed; bottom: 14px; right: 16px; width: 34px; height: 34px;
+    border-radius: 50%; background: var(--panel); border: 1px solid var(--line);
+  }
+  #north svg { width: 100%; height: 100%; }
+  #zoom-full {
+    position: fixed; bottom: 58px; right: 16px; width: 34px; height: 34px; padding: 7px;
+    border-radius: 50%; background: var(--panel); box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12);
+  }
+  #zoom-full:hover { background: #fff; }
+  #zoom-full svg { width: 100%; height: 100%; display: block; }
+  #overlay {
+    position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+    font-size: 15px; color: var(--muted); text-align: center; padding: 24px;
+  }
+  #overlay.error { color: #9b1c1c; }
+</style>
+<script type="importmap">
+{ "imports": {
+    "three": "./lib/three/three.module.js",
+    "three/addons/": "./lib/three/addons/"
+} }
+</script>
+</head>
+<body>
+<div id="view"></div>
+
+<div id="controls" class="panel" hidden>
+  <h1 id="title">3D network</h1>
+  <div id="stats"></div>
+  <label for="exag"><span class="row"><span>Vertical exaggeration</span><span id="exag-value">8×</span></span></label>
+  <input autocomplete="off" id="exag" type="range" min="1" max="10" step="0.5" value="8">
+  <label for="pipe-size"><span class="row"><span>Pipe size</span><span id="pipe-size-value">8×</span></span></label>
+  <input autocomplete="off" id="pipe-size" type="range" min="1" max="10" step="0.5" value="8">
+  <label for="pit-size"><span class="row"><span>Pit size</span><span id="pit-size-value">4×</span></span></label>
+  <input autocomplete="off" id="pit-size" type="range" min="1" max="10" step="0.5" value="4">
+  <label for="opacity"><span class="row"><span>Ground opacity</span><span id="opacity-value">60%</span></span></label>
+  <input autocomplete="off" id="opacity" type="range" min="0" max="100" step="5" value="60">
+  <div class="checks">
+    <label><input autocomplete="off" id="show-ground" type="checkbox" checked> Ground</label>
+    <label><input autocomplete="off" id="show-pits" type="checkbox" checked> Pits</label>
+    <label title="Lay the layers shown on the QGIS map (a street map, aerial photo ...) on the ground. The pipe, pit and Ground layers are left out."><input autocomplete="off" id="show-map" type="checkbox"> Map</label>
+  </div>
+  <div id="map-status" role="status"></div>
+  <button id="reset" type="button" title="Back to the starting view">Reset view</button>
+  <div id="legend"></div>
+</div>
+
+<div id="info" class="panel">
+  <div class="row"><h2 id="info-title"></h2><button id="close-info" type="button" title="Clear selection">×</button></div>
+  <table id="info-rows"></table>
+  <div id="info-status"></div>
+</div>
+
+<div id="help" class="panel" hidden>
+  Left-drag: pan &nbsp;|&nbsp; Right-drag: rotate &nbsp;|&nbsp; Scroll: zoom &nbsp;|&nbsp;
+  Double-click empty space: zoom to all &nbsp;|&nbsp; Click a pipe or pit to show it on the QGIS map
+</div>
+
+<button id="zoom-full" type="button" title="Zoom to full extent (Home, or double-click empty space)"
+        aria-label="Zoom to full extent" hidden>
+  <svg viewBox="0 0 20 20" aria-hidden="true">
+    <path d="M2 7V2h5M13 2h5v5M18 13v5h-5M7 18H2v-5" fill="none" stroke="currentColor"
+          stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path>
+  </svg>
+</button>
+
+<div id="north" title="North" hidden>
+  <svg viewBox="-17 -17 34 34" aria-hidden="true">
+    <g id="north-arrow">
+      <path d="M0 -12 L5 4 L0 1 L-5 4 Z" fill="#c0392b"></path>
+      <text x="0" y="13" text-anchor="middle" font-size="8" font-weight="700" fill="#1f2933">N</text>
+    </g>
+  </svg>
+</div>
+
+<div id="overlay">Loading the 3D view…</div>
+
+<script type="module" src="./viewer.js"></script>
+</body>
+</html>
