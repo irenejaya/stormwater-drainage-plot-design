@@ -181,16 +181,21 @@ warning is shown.
 | --- | --- |
 | `ID` | Label |
 | `Type` | `NULL`, blank or `node` (any capitalisation) = **junction pit**; any other value (`Q`, `C`, `R`, ...) = **open pit** |
-| `US_Invert` | Top of an open pit — absolute level if `Conn_1D_2D` is `SX`, otherwise an offset from ground. Ignored for junction pits (always at ground) |
+| `US_Invert` | Top of an open pit, read by `Conn_1D_2D` as TUFLOW does: an absolute level for `SX`, the depth the 2D cell is lowered for `SXL` (top = ground minus it), otherwise an offset from ground. `-99999` puts the top at ground. Ignored for junction pits (always at ground) |
 | `DS_Invert` | Bottom of pit; `-99999` means "follow the downstream pipe's US invert" |
-| `Conn_1D_2D` | `SX` switches `US_Invert` from a ground offset to an absolute level |
+| `Conn_1D_2D` | `SX` makes `US_Invert` an absolute level; `SXL` makes it a lowering below ground |
 | `Inlet_Type`, `Number_of` | Tooltip only |
 
 How pits are drawn:
 
 - **Open pits** (can surcharge) are a solid near-black vertical line.
 - **Junction pits** (sealed, part of the pipe system) are a solid vertical line in the pipe band's colour, one step darker so they stay visible, always running up to ground level. With no DEM selected, the top falls back to the highest obvert of the pipes meeting there.
-- **Open pit tops** come from `US_Invert`: ground plus that offset, or an absolute level when `Conn_1D_2D` is `SX`. So an open pit only reaches the ground when its offset is 0.
+- **Open pit tops** come from `US_Invert`, following the TUFLOW manual:
+  - `Conn_1D_2D` = `SX`: `US_Invert` is the top level.
+  - `Conn_1D_2D` = `SXL`: `US_Invert` is how far the 2D cell is lowered, so the top is ground minus `US_Invert` (`0.1` puts it 0.1 m below ground).
+  - Anything else: the top is ground plus `US_Invert`, so it only reaches the ground when that offset is 0.
+  - `US_Invert` = `-99999` (or blank) puts the top at ground, which TUFLOW takes from the 2D cell's ZC and the plot takes from the DEM.
+  - Where the top is measured from ground and no DEM is selected, it falls back to the highest obvert of the pipes meeting there, as for a junction pit.
 - Pits are only drawn where they sit on a pipe node of the plotted path.
 
 ### Designing a new pipe run
